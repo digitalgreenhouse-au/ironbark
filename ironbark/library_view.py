@@ -1434,12 +1434,13 @@ class LibraryView:
     def _needs_look_text(self, value: SongList, shown: int) -> str:
         """Needs a look's status line: the check's progress, then what it found (worst first)."""
         status = self.checker.status if self.checker is not None else None
+        note = self._check_note()
         if not value:
             if status is None or status.state == "off":
                 found = ("“Check the whole library…” reads every song once, in the background, and lists here "
                          "what needs a look")
-            elif status.finished:
-                found = "Every song checked: nothing needs a look"
+            elif status.finished:   # (said once: the note may already be "Every song checked (N songs)")
+                found = "Nothing needs a look" if note.startswith("Every song checked") else "Every song checked: nothing needs a look"
             else:
                 found = "Nothing needs a look so far"
         else:
@@ -1448,7 +1449,6 @@ class LibraryView:
                 found = f"{shown:,} of {len(value):,} songs: {what}"
             else:
                 found = f"{count_text(len(value), 'song')} {'needs' if len(value) == 1 else 'need'} a look: {what}"
-        note = self._check_note()
         return f"{note} · {found}" if note else found
 
     def _check_note(self) -> str:

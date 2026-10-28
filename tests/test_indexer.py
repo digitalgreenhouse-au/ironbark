@@ -934,3 +934,34 @@ def test_the_worker_processes_count_the_files_they_read(tmp_path):
     finally:
         pool.shutdown()
     assert indexer.files_read_so_far() - before == 3 and result is not None
+
+
+def test_a_rebuild_lists_a_song_added_since_the_last_look(tmp_path, db):
+    """Rebuild the library… straight after a song was copied into a library folder (the Mac's 0.52.5
+    check saw one left out): the fresh look lists it, though its file is only seconds old."""
+    music = tree(tmp_path / "Music", {"A": 2})
+    look = Indexer(db, reader=Reader())
+    look.check([music])
+    added = music / "A" / "03.flac"
+    added.write_bytes(b"xxx")
+    diff = look.check([music], fresh=True)
+    assert str(added) in rows(db) and added in diff.added and not diff.error
+
+
+def test_a_rebuild_through_the_library_index_reads_a_real_new_song(tmp_path):
+    """The same through the shared library index the Settings button uses, with real FLAC files read
+    by library.read_track (a −0 dBFS sine, as the Mac added)."""
+    music = tmp_path / "Music" / "A"
+    music.mkdir(parents=True)
+    tone = (0.999 * np.sin(np.arange(44100) * 2 * np.pi * 440 / 44100))[:, None].repeat(2, axis=1)
+    for n in (1, 2):
+        sf.write(music / f"0{n}.flac", tone * 0.5, 44100, format="FLAC")
+    index = library_index.LibraryIndex(music.parent, path=tmp_path / "index.json")
+    try:
+        index.refresh()
+        assert len(index.tracks()) == 2
+        sf.write(music / "03.flac", np.clip(tone * 1.2, -1, 1), 44100, format="FLAC")
+        diff = index.rebuild()
+        assert not diff.error and sorted(t.path.name for t in index.tracks()) == ["01.flac", "02.flac", "03.flac"]
+    finally:
+        index.db.release()

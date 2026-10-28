@@ -4,6 +4,15 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.4 — 28/10/2026
+
+- Mac: a tooltip is built and placed before it's shown, and has the tooltip's colour behind it, so it
+  can no longer appear as an empty white box (seen on the status dot and in Settings). On every
+  system a tooltip also goes away when the pointer has left, even if the leave wasn't reported.
+- Needs a look: with the quality check finished and nothing found, the status line says
+  "Every song checked (7 songs) · Nothing needs a look" instead of saying it twice.
+- Tests: Rebuild the library… lists a song copied into a library folder just before.
+
 ## 0.55.3 — 28/10/2026
 
 - Build only: the Linux build machine's test run now has a window manager (Openbox) on its virtual

@@ -644,3 +644,26 @@ def _text(widget) -> str:
         return str(widget.cget("text"))
     except Exception:
         return ""
+
+
+def test_a_tooltip_goes_when_the_pointer_has_left_without_a_leave(root, monkeypatch):
+    """The Mac's 0.52.5 check: a tip that stayed up. While shown, a tip checks the pointer is still on its
+    widget and goes when it isn't; its own background is the tip colour, so it's never a blank white box."""
+    import tkinter as tk
+
+    label = tk.Label(root, text="?")
+    label.pack()
+    _pump(root, 0.1)
+    tip = tabbar.Tooltip(label, "What the dot means")
+    over = [label]
+    monkeypatch.setattr(label, "winfo_containing", lambda x, y: over[0])
+    tip._show()
+    assert tip._tip is not None and tip._tip.cget("bg") == theme.SURFACE_HI and tip._watch
+    tip._still_over()                             # still on it: stays, and looks again later
+    assert tip._tip is not None and tip._watch
+    over[0] = None                                # left (no <Leave> came)
+    tip._still_over()
+    assert tip._tip is None and tip._watch is None
+    tip._show()
+    tip._hide()                                   # hidden the usual way: the check stops too
+    assert tip._watch is None and not root.errors

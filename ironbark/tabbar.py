@@ -65,6 +65,7 @@ def glyph(root: tk.Misc, name: str) -> str:
 TINT = "tint"          # a tinted tab's plate: between the strip and the hover plate
 TINT_MIX = 0.45
 TOOLTIP_DELAY_MS = 450   # (0.21.0) every tooltip waits this long under a still pointer — one delay app-wide
+TOOLTIP_WATCH_MS = 300   # while a tip is up, how often it checks the pointer is still on its widget
 TOOLTIP_WRAP = 320       # px at 100%: a tooltip's longest line (less in a narrow window); longer text wraps
 TOOLTIP_MIN_WRAP = 160   # px at 100%: …but never narrower than this
 
@@ -129,6 +130,7 @@ class Tooltip:
         self.widget, self.text, self.at = widget, text, at
         self.label: tk.Label | None = None   # the tip's words, while it's shown
         self._job = None
+        self._watch = None   # (while shown: the check that the pointer is still on the widget)
         self._tip: tk.Toplevel | None = None
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
@@ -168,7 +170,11 @@ class Tooltip:
         text = self.text() if callable(self.text) else self.text
         if not text or not self.widget.winfo_exists():
             return
-        tip = tk.Toplevel(self.widget)
+        # The tip's own colour behind the label, so a tip not yet painted is never a white box; on the
+        # Mac it's built and placed while hidden and only then shown (one mapped first could stay blank).
+        tip = tk.Toplevel(self.widget, bg=theme.SURFACE_HI)
+        if platforms.IS_MAC:
+            tip.withdraw()
         tip.overrideredirect(True)
         tip.attributes("-topmost", True)
         self.label = tk.Label(tip, text=text, bg=theme.SURFACE_HI, fg=theme.TEXT, font=theme.font(theme.SIZE_BODY),
@@ -179,20 +185,50 @@ class Tooltip:
         if round_corners(tip, theme.EDGE):   # Windows 11 draws the rounded rim itself
             self.label.configure(highlightthickness=0)
         top = self.widget.winfo_toplevel()
+        # (A hidden window has no size yet: its wanted size, then.)
+        width, height = ((tip.winfo_reqwidth(), tip.winfo_reqheight()) if platforms.IS_MAC
+                         else (tip.winfo_width(), tip.winfo_height()))
         x = self.at() if self.at is not None else self.widget.winfo_rootx()
         right = top.winfo_rootx() + top.winfo_width()
-        if x + tip.winfo_width() > right:  # keep it over the player, not off its edge
-            x = max(top.winfo_rootx(), right - tip.winfo_width())
+        if x + width > right:  # keep it over the player, not off its edge
+            x = max(top.winfo_rootx(), right - width)
         gap = theme.px(theme.GAP_SMALL)
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + gap
         # Past the window's bottom edge (often the screen's, for a tall player): above the widget instead.
-        if y + tip.winfo_height() > top.winfo_rooty() + top.winfo_height():
-            y = max(top.winfo_rooty(), self.widget.winfo_rooty() - tip.winfo_height() - gap)
+        if y + height > top.winfo_rooty() + top.winfo_height():
+            y = max(top.winfo_rooty(), self.widget.winfo_rooty() - height - gap)
         tip.geometry(f"+{x}+{y}")
+        if platforms.IS_MAC:
+            tip.deiconify()
+            tip.lift()
+            tip.update_idletasks()
         self._tip = tip
+        self._watch = self.widget.after(TOOLTIP_WATCH_MS, self._still_over)
+
+    def _still_over(self):
+        """(While shown.) The pointer has left the widget without a <Leave> (it can go missing, e.g. on
+        the Mac when the widget is redrawn under the pointer): the tip goes, rather than staying up."""
+        self._watch = None
+        if self._tip is None or self.widget is None:
+            return
+        try:
+            under = self.widget.winfo_containing(*self.widget.winfo_pointerxy())
+        except (tk.TclError, KeyError):   # (KeyError: the pointer is over another program's window)
+            under = None
+        if under is not self.widget and not str(under).startswith(f"{self.widget}."):
+            self._hide()
+        else:
+            self._watch = self.widget.after(TOOLTIP_WATCH_MS, self._still_over)
 
     def _hide(self, _event=None):
         self._cancel()
+        if self._watch is not None:
+            if self.widget is not None:
+                try:
+                    self.widget.after_cancel(self._watch)
+                except tk.TclError:
+                    pass
+            self._watch = None
         if self._tip is not None:
             try:
                 self._tip.destroy()
