@@ -4,6 +4,14 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.5 — 14/11/2026
+
+- Fix: a double-click on a song now plays it even when the computer is slow to draw the window
+  (for example while another program is keeping the graphics chip busy). The window toolkit only
+  reads the second click once the list has been drawn after the first, and had been taking it for a
+  new single click, so a song could take several clicks to start. The list now counts it as the
+  double-click it was. (0.55.4 is a fix on a separate line that has not been released yet.)
+
 ## 0.55.3 — 28/10/2026
 
 - Build only: the Linux build machine's test run now has a window manager (Openbox) on its virtual
