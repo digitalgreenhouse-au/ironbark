@@ -201,3 +201,23 @@ def test_the_release_workflow_runs_the_build_script():
     text = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "packaging\\windows\\build.ps1" in text and "if-no-files-found: error" in text
     assert "packaging/mac/build.sh" in text and "packaging/linux/build.sh" in text   # (every platform's download)
+
+
+def test_the_right_and_middle_buttons_as_tk_numbers_them():
+    """Tk 8.6 on the Mac numbers the right button 2 and the middle one 3 (Tk 8.7 and 9, and every
+    other platform, the other way round): bound as Windows numbers them, a right-click on a Mac tab
+    closed it, and no right-click menu opened anywhere."""
+    from ironbark import platforms
+    assert platforms.mouse_buttons(8.6, mac=False) == ("<Button-3>", "<Button-2>")
+    assert platforms.mouse_buttons(8.6, mac=True) == ("<Button-2>", "<Button-3>")
+    assert platforms.mouse_buttons(9.0, mac=True) == ("<Button-3>", "<Button-2>")
+
+
+def test_a_release_is_published_only_from_its_own_tag():
+    """The version number alone isn't enough (main says 0.55.3 after commits made since v0.55.3): an
+    existing v-tag must be the very commit built, so every download is built from the release's tag."""
+    text = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    publish = text[text.index("  publish:"):]
+    assert 'commits/refs/tags/$TAG' in publish
+    assert '[ "$tagged" != "$SHA" ]' in publish and "exit 1" in publish
+    assert publish.index('[ "$tagged" != "$SHA" ]') < publish.index("gh release upload")

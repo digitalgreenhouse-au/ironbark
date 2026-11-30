@@ -178,3 +178,27 @@ def test_songs_dropped_on_a_blank_tab_that_isnt_on_show(make_window, tmp_path):
     assert blank.kind == "files" and len(blank.tracks) == 1
     assert window.bar._titles[window._tab_index(blank)] != "New tab"
     assert errors == []
+
+
+def test_an_album_added_to_a_tab_opened_from_one_of_its_songs_brings_the_rest(make_window, tmp_path):
+    """One FLAC double-clicked in Explorer opens as a files tab, its path that song's folder: adding
+    that song's album (the Library's "Add to tab", or a drag) brings the album's other songs — each
+    song once. (It used to say the album was already there and add nothing.)"""
+    import numpy as np
+    import soundfile as sf
+
+    window, root, player, errors = make_window()
+    album = tmp_path / "Music" / "Other"
+    album.mkdir(parents=True)
+    for name in ("01 One.flac", "02 Two.flac", "03 Three.flac"):
+        sf.write(album / name, np.zeros((4410, 2), dtype=np.int16), 44100, subtype="PCM_16")
+    window.open_files_tab([album / "01 One.flac"])
+    _pump(root, 1.0)
+    tab = window.tabs[window.current]
+    assert tab.kind == "files" and len(tab.tracks) == 1
+    told = []
+    window.add_album_to_current(album, on_done=told.append)
+    _pump(root, 1.0)
+    assert [t.path.name for t in tab.tracks] == ["01 One.flac", "02 Two.flac", "03 Three.flac"], told
+    assert told == ["Added “Other” (2 songs) to “" + tab.title + "”"]
+    assert errors == []

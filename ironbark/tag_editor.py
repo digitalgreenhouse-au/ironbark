@@ -58,7 +58,7 @@ from .tagio import TagError
 from .tagio import id3 as id3tags
 from .tagio import mp4 as mp4tags
 from .tagio.flac import FLACFile
-from .tagio.vorbis import Picture
+from .tagio.vorbis import Picture, Undecodable
 
 log = logging.getLogger(__name__)
 
@@ -480,7 +480,8 @@ def save(audio, kind: str, version: int | None = None) -> None:
 
 # -- snapshots: a file's whole tag state, for the history and undo ------------------------------
 # The JSON shapes: Vorbis kinds {"comments": [[name, value]…], "pictures": [base64 FLAC picture
-# block…] (FLAC only)}; ID3 kinds {"id3": base64 of the whole tag (no padding) or null,
+# block…] (FLAC only), "raw_comments": [[index, base64 of the "NAME=value" entry]…] (only for comments
+# that aren't valid UTF-8, kept byte for byte: tagio.vorbis.Undecodable)}; ID3 kinds {"id3": base64 of the whole tag (no padding) or null,
 # "version": 3 / 4}; MP4 {"ilst": base64 of the ilst items, byte for byte}. History written before
 # 0.27.0 (by mutagen) has the same Vorbis and ID3 shapes, and MP4 as {"atoms": {key: typed
 # values}} — still restored, and compared by meaning (`same_snapshot`), not byte for byte.
@@ -519,6 +520,9 @@ def snapshot_of(audio, kind: str) -> dict:
     if kind in VORBIS_KINDS:
         tags = audio.tags
         snap: dict = {"comments": [[k, v] for k, v in tags] if tags is not None else []}
+        undecodable = [[i, _b64(v.raw)] for i, (_k, v) in enumerate(tags or []) if isinstance(v, Undecodable)]
+        if undecodable:   # (their bytes as found: Undo puts them back exactly, not with U+FFFD)
+            snap["raw_comments"] = undecodable
         if kind == "flac":
             snap["pictures"] = [_b64(p.render()) for p in audio.pictures]
         return snap
@@ -584,7 +588,8 @@ def restore(audio, kind: str, snap: dict) -> int | None:
     the ID3 version to save with (None for other formats)."""
     if kind in VORBIS_KINDS:
         tags = _ensure_tags(audio)
-        tags.items = [(k, v) for k, v in snap.get("comments", [])]
+        raw = {i: base64.b64decode(b64) for i, b64 in snap.get("raw_comments", [])}
+        tags.items = [(k, Undecodable(v, raw[i]) if i in raw else v) for i, (k, v) in enumerate(snap.get("comments", []))]
         if kind == "flac":
             audio.pictures = [Picture.parse(base64.b64decode(block)) for block in snap.get("pictures", [])]
         return None

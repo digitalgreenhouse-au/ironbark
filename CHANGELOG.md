@@ -4,6 +4,37 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.6 — 30/11/2026
+
+Fixes from a full review of the code:
+
+- Fix: with the network playback cache on a nearly full drive, the next song could be refused for
+  lack of space even though older cached songs could have been cleared to make room. The free space
+  and the 2 GB kept free were counted twice; now just enough old copies are cleared.
+- Fix: Now Playing's Check no longer calls a song "Damaged" when it only couldn't be read just then
+  (a network song not downloaded yet, a file another program has open, one moved meanwhile). It says
+  why and the button comes back; the library-wide check leaves such songs for later in the same way.
+  Moving to another song also stops the check's wait for the network.
+- Fix: pressing pause just as the last song of an album ran out could leave the player showing
+  "playing" in silence until Next or Stop was pressed. It now stops there with the next song ready.
+  A seek pressed at that moment plays from the spot instead of being lost.
+- Fix: turning Local network access off no longer makes the Library forget what it knew about the
+  library folders on the network. They're hidden while it's off and back as they were when it's on,
+  with nothing read again over the network and the "Recently added" dates kept.
+- Fix: a network folder whose listing failed partway through (some network storage boxes do this)
+  could be taken as complete, and the albums it didn't list were marked as gone from the Library. The
+  folder is now asked for again another way and the fuller listing is used.
+- Fix: an album with a CUE sheet that couldn't be read at the moment the Library looked (open in an
+  editor, a network blip) stayed listed as one long track. It's read again and split at the next look.
+- Fix: adding an album to a tab opened from one of its songs (one file opened from File Explorer)
+  said the album was already there and added nothing. The album's other songs are added now.
+- Fix (tag editing, Experimental): saving a change kept tag text written by older programs in a
+  non-UTF-8 character set exactly as it was, instead of changing the letters it couldn't read; Undo
+  puts it back exactly too.
+- Fix (Mac): right-click opens menus, and no longer closes a tab (the Mac's window toolkit numbers
+  the mouse buttons the other way round). Control-click on a tab opens its menu.
+- Build: a release can be published only from the commit its tag names.
+
 ## 0.55.5 — 14/11/2026
 
 - Fix: a double-click on a song now plays it even when the computer is slow to draw the window

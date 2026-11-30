@@ -360,6 +360,34 @@ def test_now_playing_work_that_fails_gives_its_button_back(root, tmp_path, monke
     assert not root.errors
 
 
+def test_now_playing_never_calls_a_song_damaged_that_only_couldnt_be_read_yet(root, tmp_path, monkeypatch):
+    """A network song with no complete copy here yet (the cache's wait ran out): said so, the button
+    comes back, and nothing is kept — not "✗ Damaged" for the rest of the session."""
+    from ironbark import audiofile
+    from ironbark.library import read_track
+    from ironbark.tools import details
+    from ironbark.tools.details import NowPlayingWindow
+
+    track = read_track(_flac(tmp_path))
+
+    def not_cached(*args, **kwargs):
+        raise audiofile.NotCached("no complete copy of it here yet")
+
+    monkeypatch.setattr(details, "analyse", not_cached)
+    win = NowPlayingWindow(root, ShownPlayer(track), prefs={})
+    try:
+        _pump(root, 0.2)
+        win.check_button.invoke()
+        _pump(root, 0.6)
+        assert win.check_button.instate(["!disabled"])
+        assert "hasn't finished downloading" in win.check_progress.cget("text")
+        assert NowPlayingWindow.cached_analysis(track.path) is None
+        win.close()
+        assert not root.errors
+    finally:
+        NowPlayingWindow._analysis_cache.pop(track.path, None)
+
+
 def test_now_playing_follows_light(root, tmp_path):
     from ironbark.library import read_track
     from ironbark.tools.details import NowPlayingWindow

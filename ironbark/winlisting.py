@@ -157,18 +157,28 @@ class Listing:
 
 def list_basic(folder: str) -> list[Entry]:
     """`folder`'s entries asked for as File Explorer asks (each way in _WAYS until one works);
-    OSError when none does (the last way's)."""
+    OSError when none does (the last way's). A listing that ended on a bad signature may have been cut
+    short there rather than ended (see _collect): the next way is asked too, and the longest listing
+    wins — a short one taken as whole would have its missing albums marked gone from the Library."""
     error: OSError | None = None
+    best: list[Entry] | None = None
     for level, flags in _WAYS:
         try:
-            return _find(folder, level, flags)
+            entries, whole = _find(folder, level, flags)
         except OSError as failed:
             error = failed
+            continue
+        if whole:
+            return entries if best is None or len(entries) >= len(best) else best
+        if best is None or len(entries) > len(best):
+            best = entries
+    if best is not None:
+        return best
     assert error is not None
     raise error
 
 
-def _find(folder: str, level: int, flags: int) -> list[Entry]:
+def _find(folder: str, level: int, flags: int) -> tuple[list[Entry], bool]:
     import ctypes
     from ctypes import wintypes
 
@@ -196,11 +206,14 @@ def _find(folder: str, level: int, flags: int) -> list[Entry]:
         find_close(handle)
 
 
-def _collect(folder: str, data, next_one: Callable[[], bool], last_error: Callable[[], int]) -> list[Entry]:
+def _collect(folder: str, data, next_one: Callable[[], bool],
+             last_error: Callable[[], int]) -> tuple[list[Entry], bool]:
     """The entries of a listing whose first name is in `data` (each next_one() puts the next there,
-    False at the end, last_error() then saying why). ERROR_NO_MORE_FILES ends it, and so does a bad
-    signature: a server that sends its "no more files" reply, the one that ends every listing,
-    unsigned (cmd's `dir` and File Explorer take it as the end too; seen on a NAS share)."""
+    False at the end, last_error() then saying why), and whether it surely ended (True) or ended on a
+    bad signature (False). ERROR_NO_MORE_FILES ends it, and so does a bad signature: a server that
+    sends its "no more files" reply, the one that ends every listing, unsigned (cmd's `dir` and File
+    Explorer take it as the end too; seen on a NAS share) — but the same error partway through a big
+    folder looks just the same, so the caller asks again another way (list_basic)."""
     entries: list[Entry] = []
     while True:
         name = data.cFileName
@@ -209,8 +222,10 @@ def _collect(folder: str, data, next_one: Callable[[], bool], last_error: Callab
         if next_one():
             continue
         code = last_error()
-        if code == 18 or code in (BAD_SIGNATURE, BAD_SIGNATURE & 0xFFFFFFFF):   # (ERROR_NO_MORE_FILES)
-            return entries
+        if code == 18:   # ERROR_NO_MORE_FILES
+            return entries, True
+        if code in (BAD_SIGNATURE, BAD_SIGNATURE & 0xFFFFFFFF):
+            return entries, False
         raise _error(code, folder)
 
 
