@@ -388,3 +388,59 @@ def test_history_saved_before_0_27_0_still_undoes(tmp_path):
         frame.raw, frame.encoding = None, getattr(frame, "encoding", None) and id3.UTF16
     other = {"id3": b64(id3.ID3Tag(frames).render(3)), "version": 3}
     assert other != snap and tag_editor.same_snapshot(snap, other, "mp3")
+
+
+def _latin1_flac(path: Path) -> Path:
+    """A FLAC whose ARTIST an old tagger wrote in Latin-1 (not UTF-8, as the Vorbis comment spec
+    asks), with a line that isn't a comment at all, and a picture whose description isn't UTF-8."""
+    import struct
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(path, (np.random.default_rng(1).standard_normal((44100, 2)) * 1000).astype("int16"), 44100,
+             subtype="PCM_16")
+    audio = FLACFile(path)
+    audio.add_picture(Picture(3, "image/png", "x", 8, 6, 24, 0, picture()))
+    audio["title"] = "Song"
+    audio.save()
+    raw = path.read_bytes()
+    audio = FLACFile(path)
+    entries = [b"ARTIST=Bj\xf6rk", b"TITLE=Song", b"no equals sign here"]
+    comment = (struct.pack("<I", 6) + b"vendor" + struct.pack("<I", len(entries))
+               + b"".join(struct.pack("<I", len(e)) + e for e in entries))
+    block = [d for k, d in audio.blocks if k == 6][0]
+    block = block.replace(b"\x00\x00\x00\x01x", b"\x00\x00\x00\x01\xe9")   # (the description: Latin-1 é)
+    out = b"fLaC"
+    for kind, data in ((0, [d for k, d in audio.blocks if k == 0][0]), (4, comment), (6, block)):
+        out += bytes([kind]) + len(data).to_bytes(3, "big") + data
+    out += bytes([0x81]) + (100).to_bytes(3, "big") + bytes(100)
+    path.write_bytes(out + raw[audio.audio_start:])
+    return path
+
+
+def _vorbis_block(path: Path, data: bytes | None = None) -> bytes:
+    """The file's VORBIS_COMMENT block, byte for byte (`data`: the file's bytes as they were)."""
+    if data is not None:
+        path = path.with_name("as-it-was.flac")
+        path.write_bytes(data)
+    return next(d for k, d in FLACFile(path).blocks if k == 4)
+
+
+def test_a_save_leaves_comments_that_arent_utf8_exactly_as_they_were(tmp_path):
+    """Editing Genre alone must not touch the Latin-1 ARTIST (it used to come back with U+FFFD for the ö),
+    the line that isn't a comment, or the picture's description — and Undo puts back the very bytes."""
+    path = _latin1_flac(tmp_path / "Album" / "01.flac")
+    before = path.read_bytes()
+    save = run([library.read_track(path)], Edit({"genre": "Rock"}))
+    assert save.saved == [path], save.results
+    after = path.read_bytes()
+    assert b"ARTIST=Bj\xf6rk" in after and b"no equals sign here" in after and b"\x00\x00\x00\x01\xe9" in after
+    assert FLACFile(path)["genre"] == ["Rock"]
+    entry = tag_editor.history()[0]
+    jobs, changed, gone = tag_editor.undo_jobs(entry)
+    assert changed == [] and gone == []
+    undo = TagSave(jobs, "Undo", undo_of=entry)
+    undo.run()
+    assert undo.saved == [path], undo.results
+    restored = path.read_bytes()
+    assert b"ARTIST=Bj\xf6rk" in restored and b"GENRE=" not in restored
+    assert len(restored) == len(before)
+    assert _vorbis_block(path) == _vorbis_block(tmp_path / "Album" / "01.flac", before)

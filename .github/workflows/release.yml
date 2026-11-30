@@ -187,6 +187,12 @@ jobs:
           case "$TAG" in
             v*)
               if [ "$TAG" != "v$version" ]; then echo "The tag $TAG isn't this build's version ($version)"; exit 1; fi
+              # A release's downloads are built from its tag, nothing added: a tag that already exists must
+              # be this very commit (the same version number alone isn't enough: main moves on after a release).
+              tagged=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha 2>/dev/null) || tagged=""   # ("" : no such tag yet)
+              if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+                echo "The tag $TAG is commit $tagged, not this build's $SHA: run the workflow on the tag itself"; exit 1
+              fi
               title="Ironbark $version (experimental)"; kind=(--latest);;
             *)
               title="Ironbark test build $TAG (not a release)"; kind=(--prerelease --latest=false);;

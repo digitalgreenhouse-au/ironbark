@@ -137,3 +137,86 @@ def test_clipping_guard_can_be_set_for_the_next_track_too():
     assert p._gain(a.path) == pytest.approx(0.9) and p._gain(b.path) == pytest.approx(0.8)
     p.set_trim(None, 1.0)
     assert p._gain(b.path) == 1.0
+
+
+# -- pause or seek as the music runs out --------------------------------------------------------------
+class FinishingStream(FakeStream):
+    """A stand-in sound card that also keeps PortAudio's finished callback (called by the test, as
+    PortAudio does once its buffers have played after the callback stopped the stream)."""
+
+    made: list = []
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.finished = kwargs["finished_callback"]
+        self.starts = 0
+        FinishingStream.made.append(self)
+
+    def start(self):
+        self.starts += 1
+
+
+@pytest.fixture
+def finishing_card(monkeypatch):
+    FinishingStream.made = []
+    monkeypatch.setattr(engine.sd, "OutputStream", FinishingStream)
+    monkeypatch.setattr(engine.devices, "find_device", lambda name: None)
+    monkeypatch.setattr(engine.devices, "mixer_rate", lambda index: None)
+
+
+def test_pause_pressed_as_the_music_runs_out_still_ends_the_session(tmp_path, finishing_card):
+    """The callback has stopped the stream (the end of the chain) and pause comes before PortAudio's
+    finished callback: the end is still told (it used to be dropped, and play then ran a stream with
+    nothing in it, "playing" silence for ever); play doesn't restart the finished stream."""
+    (a, _) = wav(tmp_path, "a.wav", 10000)
+    ends = []
+    s = _Session(a, lambda path: 1.0, lambda sess: ends.append(sess), index=0, follow=lambda i: None)
+    s.start()
+    stream = FinishingStream.made[-1]
+    pull(s)
+    assert s.ended
+    s.set_paused(True)
+    stream.finished()
+    assert ends == [s]
+    starts = stream.starts
+    s.set_paused(False)
+    assert stream.starts == starts   # (nothing to play: the end on its way says what's next)
+    s.close()
+
+
+def test_the_player_paused_at_the_very_end_stops_with_the_next_song_ready(tmp_path, finishing_card):
+    (a, _), (b, _) = wav(tmp_path, "a.wav", 10000), wav(tmp_path, "b.wav", 9000, rate=96000)   # (no join)
+    player = Player()
+    player.set_tracks([Track(a, "a"), Track(b, "b")])
+    with player._lock:
+        player._start(0)
+    session = player._session
+    pull(session)
+    player.pause()
+    with player._lock:
+        player._ended(session)   # (what the player's own thread does with the end)
+    status = player.status()
+    assert status.state is engine.State.STOPPED and status.index == 1   # not B playing despite the pause
+    with player._lock:
+        player.play()
+    assert player._session is not None and player._session._src.path == b
+    player.stop()
+
+
+def test_a_seek_as_the_music_runs_out_plays_from_there(tmp_path, finishing_card):
+    """A seek after the stream has finished starts the song again at the spot (it used to be lost:
+    the end then started the next song)."""
+    (a, da) = wav(tmp_path, "a.wav", 30000)
+    player = Player()
+    player.set_tracks([Track(a, "a")])
+    player.set_volume(1.0)
+    with player._lock:
+        player._start(0)
+    first = player._session
+    pull(first)
+    player.seek(10000 / 44100)
+    again = player._session
+    assert again is not first and not again.ended
+    got = pull(again)
+    assert np.array_equal(got[: len(da) - 10000], da[10000:])
+    player.stop()

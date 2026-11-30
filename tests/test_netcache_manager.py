@@ -359,6 +359,30 @@ def test_the_free_space_floor_shrinks_the_cache(tmp_path):
     m.store.close()
 
 
+@pytest.mark.parametrize("above_floor, kept", [(700, 3), (300, 2), (-100, 1), (-500, 0)])
+def test_a_song_short_of_room_clears_just_enough_old_copies(tmp_path, above_floor, kept):
+    """The next song needs 1,000 bytes; the disk is `above_floor` bytes over the 2 GB floor and frees up
+    as copies go. Just enough of the four 400-byte copies go (oldest first), and then there's room. (The
+    floor and the free space were once counted twice: with 700 over the floor nothing went, for ever.)"""
+    held0 = 1600
+    m = None
+
+    def usage(path):
+        held = sum(i.held() for i in m.items.values() if i.state == READY)
+        return Usage(10 ** 12, 0, manager_mod.FREE_FLOOR + above_floor + held0 - held)
+
+    m = make_manager(tmp_path / "NetCache", FakeShare(), start=False, disk_usage=usage)
+    m.store.open()
+    copies = [_ready(m, f"{n}.bin", 400, t) for n, t in (("a", 1.0), ("b", 2.0), ("c", 3.0), ("d", 4.0))]
+    key = "smb:\\\\nas\\s\\x.bin"
+    song = Item(m.store, key=key, kind="share", source=key[4:], host="nas", ext="bin", size=1000,
+                state=netcache.store.QUEUED)
+    m.items[key] = song
+    assert m._room_for(song)
+    assert [c.key in m.items for c in copies] == [False] * (4 - kept) + [True] * kept
+    m.store.close()
+
+
 def test_empty_the_cache_keeps_only_what_is_in_use(tmp_path, managers):
     m = make_manager(tmp_path / "NetCache", FakeShare())
     managers.append(m)
