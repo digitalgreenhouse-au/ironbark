@@ -527,6 +527,9 @@ class Indexer:
             # The songs' search texts were folded another way (searchfold changed), or stored before
             # this SQLite could index them: brought up to date, a batch at a time (a cancel resumes later).
             db.refold(cancel=self._cancel.is_set)
+        if only is None and db.needs_regroup and not self._cancel.is_set():
+            # The album rules changed (browse.ALBUM_RULES): every album's row is made again by them.
+            db.regroup(cancel=self._cancel.is_set)
 
     def _as_stored(self, roots: list[str]) -> list[str]:
         """Each library folder as the database spells it (asked for in other capitals, say): what's

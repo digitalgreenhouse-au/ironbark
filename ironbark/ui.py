@@ -497,6 +497,20 @@ class Tab:
     grown: int = field(default=-1, repr=False, compare=False)        # …the database's generation it last took in
     following: bool = field(default=False, repr=False, compare=False)  # …a check that the library hasn't changed since, under way
     follow_after: float = field(default=0.0, repr=False, compare=False)  # …not before then (monotonic): its playing song has gone
+    mixed: tuple | None = field(default=None, repr=False, compare=False)  # (tracks, count, a folder of singles?): singles()
+
+    def singles(self) -> bool:
+        """An album's tab whose songs don't share one album (browse.shared_album): a folder of
+        singles, named after its folder rather than after one single's album. Songs added to the
+        tab from elsewhere don't count. Worked out once per list."""
+        tracks = self.tracks
+        if self.kind not in ("album", "folder") or not isinstance(tracks, list) or not tracks:
+            return False
+        if self.mixed is None or self.mixed[0] is not tracks or self.mixed[1] != len(tracks):
+            folder = Path(self.path)
+            own = [t for t in tracks if album_folder(t.path) == folder]
+            self.mixed = (tracks, len(tracks), bool(own) and browse.shared_album(own) is None)
+        return self.mixed[2]
 
     def view_track(self) -> Track | None:
         """The track that represents this tab: the one it last played, else its first."""
@@ -525,6 +539,8 @@ class Tab:
         if self.kind == "playlist":
             return Path(self.path).stem
         if self.album_name:
+            if self.singles():
+                return Path(self.path).name   # "SINGLES", not the album of whichever single comes first
             return self.album_name  # "Madvillainy", not "Madvillain-Madvillainy (2004) FLAC"
         if self.kind == "library" and self.last_index < 0:
             return f"Library: {self.query}" if self.query else "Library"
@@ -2153,9 +2169,15 @@ class PlayerWindow:
         tab.info_requested = True
         if tab.kind in ("library", "playlist", "new"):
             return
+        index = None
+        if tab.kind in ("album", "folder"):
+            try:   # (only to name a folder of singles: never in the way of the label itself)
+                index = self._index()
+            except Exception:
+                log.exception("couldn't reach the library to name the tab %s", tab.path)
 
         def work():
-            name, artist, first, found = "", "", None, None
+            name, artist, first, found, asked = "", "", None, None, False
             try:
                 if tab.kind == "files":
                     first = next((Path(e) for e in tab.extras if Path(e).is_file()), None)
@@ -2167,12 +2189,21 @@ class PlayerWindow:
                     # A folder of several albums is named after whichever one it's playing.
                     if tab.kind == "album" or album_folder(first) == Path(tab.path):
                         name = found.album
+                    if name and index is not None:
+                        # A folder of singles: named as the Library lists it (its folder's name),
+                        # not after the album of whichever single comes first.
+                        asked = True
+                        album = index.album_of(Path(tab.path))
+                        if album is not None and not album.title:
+                            name = album.name
             except OSError:
                 log.info("couldn't look up the tab %s", tab.path, exc_info=True)
             except Exception:
                 log.exception("couldn't look up the tab %s", tab.path)
             finally:   # always published: the tab's label waits for it
                 tab.info = (name, artist, first, found.album if found is not None else "")
+                if asked:
+                    index.db.release()   # (this thread's connection)
 
         self.work.run(work, lambda _done: self._finish_tab_info(tab), name="tab-info")
 
