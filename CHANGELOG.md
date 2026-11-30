@@ -4,6 +4,17 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.7 — 30/11/2026
+
+- Fix: a folder of singles — songs from many different albums kept together in one folder — is now
+  listed in the Library under the folder's own name, by Various Artists (or by the one artist when
+  every song is theirs). It had been listed as whichever album and album artist were most common
+  among its songs, so a folder of 74 singles showed up as one of those albums, under that artist,
+  with that album's year. The tab it opens in and its header in a list of several albums now use
+  the folder's name too. A library saved by an earlier version is brought up to date in the
+  background after the next look through the library. (0.55.6 is a set of fixes on a separate line
+  that has not been released yet.)
+
 ## 0.55.5 — 14/11/2026
 
 - Fix: a double-click on a song now plays it even when the computer is slow to draw the window

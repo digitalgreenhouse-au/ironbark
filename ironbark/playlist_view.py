@@ -62,6 +62,7 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 from . import audiofile, controls, platforms, searchfold, theme
+from .browse import VARIOUS, shared_album, singles_artist
 from .library import Track, group_by_album
 from .tabbar import Toggle, Tooltip
 from .virtual_list import CELL_ROOM, ELLIPSIS, VirtualTree
@@ -115,13 +116,21 @@ def matches(track: Track, words: list[str]) -> bool:
     return all(word in haystack for word in words)
 
 
-def album_heading(tracks: list[Track], folder) -> str:
+def album_heading(tracks: Sequence[Track], folder) -> str:
     """An album header row's text: "Album · Artist" from the tags (the folder's name if the album
     isn't tagged; no artist for a compilation, nor when it's the album's name too — a self-titled
-    album)."""
-    first = tracks[0]
-    name = first.album or folder.name
-    artist = first.album_artist or ("" if first.compilation else first.artist)
+    album). `tracks`: the album's songs (or its first, while the rest aren't read). A folder of
+    singles (browse.shared_album) is headed by the folder's name — with the artist only when every
+    song is theirs — never by one of its singles' albums."""
+    folder_name = getattr(folder, "name", "") or ""
+    shared = shared_album(tracks)
+    if shared is None:
+        name, artist = folder_name, singles_artist(tracks)
+        artist = "" if artist == VARIOUS else artist
+    else:
+        first = tracks[0]
+        name = shared or folder_name
+        artist = first.album_artist or ("" if first.compilation else first.artist)
     return f"{name}  ·  {artist}" if artist and _fold(artist) != _fold(name) else name
 
 
@@ -405,6 +414,7 @@ class PlaylistView:
         self.playing: int | None = None         # (0.20.0) the playing song's index, marked in the list
         # Kept per list (set_tracks), so a pause in typing doesn't redo them over a whole library:
         self._groups: list = []                 # its albums: (folder, first index, end index)
+        self._headings: dict[int, str] = {}     # …each one's header text once all its songs were read
         self._starts: list[int] = []            # …each one's first index (to find a song's album)
         self._grouped = False
         self._haystacks: list[str] | None = None   # each song's folded search text (made at the first search)
@@ -513,6 +523,7 @@ class PlaylistView:
         self._bold = None
         self._listing = _Listing(self, (), [])
         self._tracks = []
+        self._headings = {}
 
     def _colour_tags(self):
         # A Treeview gives the tag configured *first* the say when two set the same option (checked
@@ -633,6 +644,7 @@ class PlaylistView:
             self._groups = list(groups) if groups is not None else group_by_album(self._tracks)
         self._starts = [start for _folder, start, _end in self._groups]
         self._grouped = len(self._groups) > 1
+        self._headings = {}
         self._haystacks = None
         self._last_search = None
         self._marks = {}
@@ -745,14 +757,33 @@ class PlaylistView:
                          clock_text(track.duration)), ())
 
     def _header_row(self, g: int) -> tuple:
-        folder, start, _end = self._groups[g]
+        folder, start, end = self._groups[g]
         track = self._track(start)
         if track is None:
             text, quality = getattr(folder, "name", "") or ELLIPSIS, ""
         else:
-            text, quality = album_heading([track], folder), quality_text(track)
+            text, quality = self._heading(g, folder, start, end, track), quality_text(track)
         return (f"a{g}", ("", text, "", "", quality, "", "", "", "" if "quality" in self.shown else quality),
                 ("album",))
+
+    def _heading(self, g: int, folder, start: int, end: int, first: Track) -> str:
+        """Album header g's text (album_heading) from all its songs, kept once they've all been read;
+        from its first song while the rest are still being read (a list from the database)."""
+        found = self._headings.get(g)
+        if found is not None:
+            return found
+        peek = self._peek
+        if peek is None:
+            songs = self._tracks[start:end]
+        else:
+            songs = []
+            for i in range(start, end):
+                song = peek(i)
+                if song is None:
+                    return album_heading([first], folder)
+                songs.append(song)
+        text = self._headings[g] = album_heading(songs, folder)
+        return text
 
     def _note_row(self, key: str) -> tuple:
         if key == "none":

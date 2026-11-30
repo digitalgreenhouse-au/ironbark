@@ -325,6 +325,19 @@ def test_a_look_brings_search_texts_folded_another_way_up_to_date(tmp_path, db):
     assert not db.needs_refold and all(row[0] for row in db._con().execute("SELECT haystack FROM tracks"))
 
 
+def test_a_look_makes_album_rows_from_older_album_rules_again(tmp_path, db):
+    root = tree(tmp_path / "Music", {"Bjork": 2})
+    look = Indexer(db, reader=Reader())
+    look.check([root])
+    want = db.albums()
+    with db._writing():   # (as if made by older album rules)
+        db._con().execute("UPDATE albums SET title = 'Wrong', artist = 'Someone else'")
+        db._con().execute("DELETE FROM meta WHERE key = 'album_rules'")
+    assert db.needs_regroup
+    look.check([root])
+    assert not db.needs_regroup and db.albums() == want
+
+
 # -- cancel and carry on ---------------------------------------------------------------------------------
 def test_a_cancelled_first_look_carries_on_and_ends_equal_to_one_that_wasnt(tmp_path):
     root = tree(tmp_path / "Music", {f"Album {n:02d}": 3 for n in range(12)})
