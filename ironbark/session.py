@@ -1314,12 +1314,20 @@ class _Session:
             tap["done"].set()
 
     def _finished(self):
-        if self._stop.is_set() or self.paused:
-            return  # closed, or paused (stopping the stream for a pause ends up here too)
+        if self._stop.is_set():
+            return  # closed
         if self._ended:
+            # The music ran out (even with pause pressed since: the stream had already finished and can't
+            # be taken back, so the end must still be told, or the player would sit "playing" silence).
             self._on_end(self)
-        else:
+        elif not self.paused:
             self._on_lost(self)  # the stream stopped by itself: the device has gone
+        # (else paused: stopping the stream for a pause ends up here too)
+
+    @property
+    def ended(self) -> bool:
+        """The music has run out: the stream is finishing (or finished) and can't play again."""
+        return self._ended
 
     def stalled(self, now: float) -> bool:
         """Playing, but the sound card hasn't asked for anything for STALL_SECONDS: the device
@@ -1364,6 +1372,8 @@ class _Session:
         wait = self.waiting
         if wait is not None and not paused:
             wait.silent_since = None   # (any silence from here counts afresh)
+        if self._ended:
+            return   # (the stream has finished: the end on its way says what comes next — see _finished)
         try:
             if paused:
                 self._stream.stop()

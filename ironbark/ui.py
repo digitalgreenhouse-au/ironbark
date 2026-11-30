@@ -1026,7 +1026,7 @@ class PlayerWindow:
         self.settings.finish()
         self.root.bind("<Escape>", lambda e: self._escape_settings(), add="+")
         self.new_menu = self._build_new_menu()
-        self.bar.add_btn.bind("<Button-3>", lambda e: self.open_new_menu())   # (the old menu, on a right-click)
+        self.bar.add_btn.bind(platforms.mouse_buttons(tk.TkVersion)[0], lambda e: self.open_new_menu())   # (the old menu, on a right-click)
 
         # Mini mode: built now, shown in place of the strip + body by toggle_mini.
         self.mini = MiniView(self.root, self.root, on_play=self.toggle_play, on_previous=self.player.previous,
@@ -3099,8 +3099,9 @@ class PlayerWindow:
         have = _keys_held(tab.tracks, [audiofile.key(t.path) for t in tracks]) if tab.tracks else set()
         if not tracks:
             message = f"No FLAC, WAV or MP3 files in “{album.name}”"
-        elif tab.kind != "playlist" and (Path(tab.path) == album or str(album) in tab.extras
-                                         or all(audiofile.key(t.path) in have for t in tracks)):
+        elif tab.kind != "playlist" and ((tab.kind != "files" and Path(tab.path) == album)   # (a files tab's
+                                         or str(album) in tab.extras                         #  path is only its first
+                                         or all(audiofile.key(t.path) in have for t in tracks)):   # song's folder)
             message = f"“{name}” is already in “{tab.title}”"
         elif tab.kind == "playlist":
             self.add_to_playlist(Path(tab.path), tracks)
@@ -3115,14 +3116,15 @@ class PlayerWindow:
             message = f"Opened “{name}” ({len(tracks)} songs) in the new tab"
         else:
             tab.extras.append(str(album))
+            new = [t for t in tracks if audiofile.key(t.path) not in have]   # (each song once, as on loading)
             if tab.tracks is not None:  # (not loaded yet: loading it will include the album)
-                tab.tracks = tab.tracks + tracks
+                tab.tracks = tab.tracks + new
                 index = self._tab_index(tab)
                 if index == self.playing_tab:
                     self.player.set_tracks(tab.tracks, keep_playing=True)
                 if index == self.current:
                     self._show_current_tab()
-            message = f"Added “{name}” ({len(tracks)} songs) to “{tab.title}”"
+            message = f"Added “{name}” ({len(new)} songs) to “{tab.title}”"
         self._set_notice(message)
         on_done(message)
 
@@ -3242,8 +3244,11 @@ class PlayerWindow:
 
     # -- the library index --------------------------------------------------------------------------
     def _index(self) -> library_index.LibraryIndex:
-        """The library (nothing is read here: safe on this thread; its reads belong on workers)."""
-        return library_index.shared(self._library_roots())
+        """The library (nothing is read here: safe on this thread; its reads belong on workers). The
+        library folders not read just now (Local network access off) stay library folders, what's
+        stored for them kept for when they're read again."""
+        allowed = self._library_roots()
+        return library_index.shared(allowed, kept=[f for f in library_folders(self.prefs) if f not in allowed])
 
     def _refresh_index(self):
         """Bring the library database up to date in the background (only changed files are
@@ -3310,7 +3315,8 @@ class PlayerWindow:
 
         def work():
             try:
-                return index.db.search_songs(query, 200).rows
+                # (only the library folders read now: none kept aside, while Local network access is off)
+                return [hit for hit in index.db.search_songs(query, 200).rows if index.holds(hit.track.path)]
             except Exception:
                 log.exception("the library search for the track list failed")
                 return []

@@ -120,8 +120,12 @@ def _database(path: Path) -> tuple[LibraryDB, Indexer]:
 class LibraryIndex:
     """The library: its folders' music, from the database (see the module notes)."""
 
-    def __init__(self, root: str | Path | Iterable[str | Path], path: Path | None = None):
+    def __init__(self, root: str | Path | Iterable[str | Path], path: Path | None = None,
+                 kept: Iterable[str | Path] = ()):
         self.roots: list[Path] = _folders(root)
+        # Library folders not read just now (on the network, with Local network access off): what's
+        # stored for them is kept — not removed, as a folder taken off the library is — and not shown.
+        self.kept: list[Path] = [Path(k) for k in kept]
         self.path = path or index_path()   # the old JSON index, brought across before the first look
         self.refreshed = 0.0               # when it was last brought up to date (this session)
         self.last_diff: Diff | None = None
@@ -140,9 +144,11 @@ class LibraryIndex:
     def indexer(self) -> Indexer:
         return _database(self._db_path)[1]
 
-    def set_roots(self, roots: str | Path | Iterable[str | Path]) -> None:
-        """The library folders are now these. A look still under way for the old ones is stopped;
-        the next look stores the change (and removes what was stored for a folder taken off)."""
+    def set_roots(self, roots: str | Path | Iterable[str | Path], kept: Iterable[str | Path] = ()) -> None:
+        """The library folders are now these (and `kept`: see __init__). A look still under way for the
+        old ones is stopped; the next look stores the change (and removes what was stored for a folder
+        taken off)."""
+        self.kept = [Path(k) for k in kept]
         roots = _folders(roots)
         if roots != self.roots:
             self.roots = roots
@@ -208,7 +214,7 @@ class LibraryIndex:
         it's still being written, leave it for next time (it goes in the diff's `waiting`).
         `folders`: look again at just these. When a library folder can't be looked at just now,
         nothing stored for it is changed and the diff says why in its `error`."""
-        diff = self.indexer.check(self.roots, hold=hold, folders=folders, json_index=self.path)
+        diff = self.indexer.check(self.roots, hold=hold, folders=folders, json_index=self.path, keep=self.kept)
         if folders is None and not diff.cancelled and not diff.error:
             self.refreshed = time.time()
         self.last_diff = diff
@@ -218,7 +224,7 @@ class LibraryIndex:
         """Forget everything stored for the library and read its folders again from scratch
         (Library → ⋯ → Rebuild the library): for when the Library still shows music that has gone.
         Plays, favourites and quality checks stay. Safe from any thread except Tk's."""
-        diff = self.indexer.check(self.roots, fresh=True)
+        diff = self.indexer.check(self.roots, fresh=True, keep=self.kept)
         if not diff.cancelled and not diff.error:
             self.refreshed = time.time()
         self.last_diff = diff
@@ -305,15 +311,16 @@ def building() -> tuple[str, Progress] | None:
     return (kind, indexer.progress) if kind else None
 
 
-def shared(root: str | Path | Iterable[str | Path]) -> LibraryIndex:
-    """The one index the player uses for its library folders. Asked for other folders, the same
-    index takes them on (set_roots); a new one is made only when the settings folder changes."""
+def shared(root: str | Path | Iterable[str | Path], kept: Iterable[str | Path] = ()) -> LibraryIndex:
+    """The one index the player uses for its library folders (`kept`: see LibraryIndex). Asked for
+    other folders, the same index takes them on (set_roots); a new one is made only when the settings
+    folder changes."""
     global _shared
     with _shared_lock:
         if _shared is None or _shared.path != index_path() or _shared._db_path != library_db.db_path():
-            _shared = LibraryIndex(root)
+            _shared = LibraryIndex(root, kept=kept)
         else:
-            _shared.set_roots(root)
+            _shared.set_roots(root, kept)
         return _shared
 
 

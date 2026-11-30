@@ -21,7 +21,16 @@ from pathlib import Path
 from tkinter import ttk
 
 from .. import APP_NAME, audiofile, controls, placement, platforms, shapes, theme, toolwin, winstate
-from ..analysis import CLIP_RUN, UPSAMPLED_BELOW_HZ, AlbumResult, Analysis, album_measure, analyse, lossy_below
+from ..analysis import (
+    CLIP_RUN,
+    UPSAMPLED_BELOW_HZ,
+    AlbumResult,
+    Analysis,
+    album_measure,
+    analyse,
+    lossy_below,
+    unreadable_now,
+)
 from ..engine import Health, OutputInfo, PlaybackEvent, Player, State
 from ..flacframes import FrameIndex, build_index
 from ..formats import FormatFlags
@@ -923,12 +932,16 @@ class NowPlayingWindow:
                                  progress=lambda p: state.__setitem__("progress", p), cancel=cancel)
                 if result is not None and remember is not None:
                     remember(track, result, (st.st_size, st.st_mtime_ns))
-            except (OSError, RuntimeError):  # won't even open: damaged from the start
-                result = Analysis(md5_ok=False, dr=None, peak_dbfs=float("-inf"), damaged_at=0.0,
-                                  duration=track.duration)
+            except (OSError, RuntimeError, audiofile.Waiting) as exc:
+                why = unreadable_now(exc)
+                if why:   # not the file's fault: said, nothing kept, and the button comes back
+                    result, state["error"] = None, f"Couldn't check it just now: {why}"
+                else:     # won't even open: damaged from the start
+                    result = Analysis(md5_ok=False, dr=None, peak_dbfs=float("-inf"), damaged_at=0.0,
+                                      duration=track.duration)
             except Exception as exc:  # noqa: BLE001 — not the file's fault: said, and the button comes back
                 log.exception("checking %s", path)
-                result, state["error"] = None, f"{type(exc).__name__}: {exc}"
+                result, state["error"] = None, f"The check failed: {type(exc).__name__}: {exc}"
             if result is not None:
                 cache[path] = result
                 stored_when.pop(path, None)   # (checked here and now)
@@ -951,7 +964,7 @@ class NowPlayingWindow:
         self._analysis = self._analysis_cache.get(state["path"])
         self._show_check()   # the result, or the button again (cancelled, or failed: said below it)
         if self._analysis is None and state["error"]:
-            self._say(self.check_progress, f"The check failed: {state['error']}")
+            self._say(self.check_progress, state["error"])
 
     # -- live ----------------------------------------------------------------
     def _tick(self):

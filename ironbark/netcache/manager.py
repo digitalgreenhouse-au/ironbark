@@ -2050,9 +2050,11 @@ class Manager:
             target = self._limit()
             try:
                 usage = self._disk_usage(self.folder)
-                target = min(target, used + usage.free - FREE_FLOOR - need)
+                target = min(target, used + usage.free - FREE_FLOOR)
             except OSError:
                 pass
+            if need:   # (a shortfall below the floor already: _shortfall counted the free space and the floor)
+                target = min(target, used - need)
             if everything:
                 target = -1
             now_wall = self._wall()

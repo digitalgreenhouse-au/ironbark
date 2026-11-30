@@ -403,7 +403,8 @@ class Indexer:
     # -- a look --
     def check(self, roots: Iterable[str | Path], hold: Callable[[str, tuple], bool] | None = None,
               folders: Iterable[str | Path] | None = None, reason: str = "",
-              json_index: Path | None = None, dry: bool = False, fresh: bool = False) -> Diff:
+              json_index: Path | None = None, dry: bool = False, fresh: bool = False,
+              keep: Iterable[str | Path] = ()) -> Diff:
         """Bring the database up to date with these library folders (they become the library's
         folders: one no longer listed is removed with everything stored for it). Returns what
         changed. `hold(path, (size, modified ns, created s))`: True leaves a new or changed file for
@@ -415,8 +416,11 @@ class Indexer:
         read the folders as on their first look — nothing gone is kept. Not while a library folder
         can't be seen (its drive unplugged, or a network drive asleep): then nothing is forgotten,
         and the diff's `error` says which. A folder inside another library folder is left out
-        (library_db.outermost); no folders at all changes nothing."""
+        (library_db.outermost); no folders at all changes nothing. `keep`: library folders not looked at
+        just now (on the network with Local network access off) — what's stored for them stays as it is,
+        and they stay library folders."""
         roots = [str(r) for r in outermost(roots)]
+        keep = [str(k) for k in keep]
         only = None if folders is None else {os.fspath(f) for f in folders}
         if not roots:
             return Diff(error="No library folder")
@@ -445,7 +449,7 @@ class Indexer:
                     json_index = None   # (the old JSON index would bring back what was just forgotten)
                     self._albums_changed(everything=True)
                 if not unseen:
-                    self._check(roots, hold, only, json_index, dry, started, diff)
+                    self._check(roots, hold, only, json_index, dry, started, diff, keep)
             except _Cancelled:
                 diff.cancelled = True
             except Exception as error:   # (a full disk, a damaged file): said, and the next look tries again
@@ -483,10 +487,10 @@ class Indexer:
             self._albums_changed(everything=True)
 
     def _check(self, roots: list[str], hold, only: set[str] | None, json_index: Path | None, dry: bool,
-               started: float, diff: Diff) -> None:
+               started: float, diff: Diff, keep: list[str] = ()) -> None:
         db = self.db
         if not dry:
-            self._store_roots(roots)
+            self._store_roots(roots, keep)
         plans: list[_Root] = []
         for root in self._as_stored(roots):
             plan = _Root(root)
@@ -533,12 +537,14 @@ class Indexer:
         stored = self.db.roots()
         return [next((s for s in stored if Path(s) == Path(root)), root) for root in roots]
 
-    def _store_roots(self, roots: list[str]) -> None:
+    def _store_roots(self, roots: list[str], keep: Iterable[str] = ()) -> None:
         """The library folders are these: the database's list follows (one taken off it goes, with
         everything stored for it — only here, under the look's lock, so no look still under way
         for it can store anything after). One taken off whose music a new one holds (the same
         files, sizes and times: a drive back under another letter, the music copied to a new
-        drive) is moved instead, keeping its dates, plays, favourites and checks."""
+        drive) is moved instead, keeping its dates, plays, favourites and checks. `keep`: folders
+        that stay library folders, though not looked at now (see `check`)."""
+        roots = [str(r) for r in outermost([*roots, *keep])]
         stored = self.db.roots()
         if {Path(r) for r in stored} == {Path(r) for r in roots}:
             return

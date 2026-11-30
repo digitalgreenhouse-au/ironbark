@@ -499,7 +499,7 @@ class PlaylistView:
         self._colour_tags()
         theme.on_change(self._palette_changed)
         self.tree.bind("<ButtonRelease-1>", self._released, add="+")
-        self.tree.bind("<Button-3>", self._context)
+        self.tree.bind(platforms.mouse_buttons(tk.TkVersion)[0], self._context)
         for key in (platforms.MENU_KEY, "<Shift-F10>"):   # (0.21.0) the keyboard's menu key: the focused row's menu
             self.tree.bind(key, lambda e: self._context(self.list.menu_event()) or "break")
         # Dragging songs: a song carries itself, an album header its album's listed songs, a row of a

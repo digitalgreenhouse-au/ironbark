@@ -68,6 +68,7 @@ from .library import (
     FLAC_DECODER_BITS,
     Album,
     Track,
+    cue_sheets_readable,
     flac_depth_problem,
     is_music_name,
     natural_key,
@@ -1944,6 +1945,10 @@ def read_folder(root: str | Path, folder: str | Path, listing: dict[str, tuple[i
     for track in tracks:
         found.setdefault(os.path.basename(os.fspath(track.path)), []).append(track)
     retry = [name for name, got in found.items() if not got or any(t.unreadable for t in got)]
+    if whole and cue_sig and not cue_sheets_readable(folder):
+        # A sheet couldn't be read just now: the images it splits were stored whole, so they're read
+        # again next time (else the unchanged sheet would leave an album as one long track for good).
+        retry += [name for name, got in found.items() if got and name not in retry and all(t.cue is None for t in got)]
     return folder_result(root, folder, listing, {name: got for name, got in found.items() if got}, retry, cue_sig)
 
 
