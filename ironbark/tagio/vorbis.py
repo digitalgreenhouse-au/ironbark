@@ -19,7 +19,7 @@ Written from the published specifications (clean-room; no other tag library's co
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ._files import TagError
 
@@ -30,40 +30,68 @@ def _take(data: bytes, at: int, size: int) -> tuple[bytes, int]:
     return data[at: at + size], at + size
 
 
+class Undecodable(str):
+    """A comment's value that isn't valid UTF-8 (an old tagger's Latin-1, say): shown with U+FFFD in
+    place of what can't be read, and written back exactly as it was found (`raw`: the whole
+    "NAME=value" entry) for as long as it isn't changed — a save of other fields never alters it."""
+
+    raw: bytes
+
+    def __new__(cls, text: str, raw: bytes) -> Undecodable:
+        value = super().__new__(cls, text)
+        value.raw = raw
+        return value
+
+    def __getnewargs__(self) -> tuple[str, bytes]:  # type: ignore[override]  # (pickled to and from the library's worker processes, copied)
+        return str(self), self.raw
+
+
 class VComment:
     """A Vorbis comment block: the vendor string and the (name, value) list, in file order
-    (names kept as written; looked up without regard to case)."""
+    (names kept as written; looked up without regard to case). Entries that aren't valid UTF-8 keep
+    their bytes (Undecodable values); entries without "=" (not comments at all) aren't listed but are
+    kept in `unparsed` and written back after the others."""
 
     def __init__(self, vendor: str = "", items: list[tuple[str, str]] | None = None):
         self.vendor = vendor
         self.items: list[tuple[str, str]] = list(items or [])
+        self.unparsed: list[bytes] = []
 
     @classmethod
     def parse(cls, data: bytes, at: int = 0) -> tuple[VComment, int]:
-        """(the comments, where they end in `data`). Comments without "=" are skipped."""
+        """(the comments, where they end in `data`)."""
         (length,) = struct.unpack_from("<I", data, at) if at + 4 <= len(data) else (-1,)
         vendor, at = _take(data, at + 4, length)
         if at + 4 > len(data):
             raise TagError("a Vorbis comment block is cut short")
         (count,) = struct.unpack_from("<I", data, at)
         at += 4
-        items = []
+        items: list[tuple[str, str]] = []
+        unparsed = []
         for _ in range(count):
             if at + 4 > len(data):
                 raise TagError("a Vorbis comment block is cut short")
             (size,) = struct.unpack_from("<I", data, at)
             raw, at = _take(data, at + 4, size)
-            text = raw.decode("utf-8", "replace")
+            try:
+                text, exact = raw.decode("utf-8"), True
+            except UnicodeDecodeError:
+                text, exact = raw.decode("utf-8", "replace"), False
             name, eq, value = text.partition("=")
-            if eq:
-                items.append((name, value))
-        return cls(vendor.decode("utf-8", "replace"), items), at
+            if not eq:
+                unparsed.append(raw)
+            else:
+                items.append((name, value if exact else Undecodable(value, raw)))
+        comment = cls(_text(vendor), items)
+        comment.unparsed = unparsed
+        return comment, at
 
     def render(self) -> bytes:
-        vendor = self.vendor.encode("utf-8")
-        out = [struct.pack("<I", len(vendor)), vendor, struct.pack("<I", len(self.items))]
-        for name, value in self.items:
-            entry = f"{name}={value}".encode()
+        vendor = self.vendor.raw if isinstance(self.vendor, Undecodable) else self.vendor.encode("utf-8")
+        entries = [value.raw if isinstance(value, Undecodable) else f"{name}={value}".encode()
+                   for name, value in self.items] + list(self.unparsed)
+        out = [struct.pack("<I", len(vendor)), vendor, struct.pack("<I", len(entries))]
+        for entry in entries:
             out += [struct.pack("<I", len(entry)), entry]
         return b"".join(out)
 
@@ -101,6 +129,14 @@ class VComment:
         return out
 
 
+def _text(raw: bytes) -> str:
+    """Text from UTF-8 bytes; an Undecodable (keeping the bytes) where they aren't valid UTF-8."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return Undecodable(raw.decode("utf-8", "replace"), raw)
+
+
 def valid_name(name: str) -> bool:
     """A field name the Vorbis comment spec allows: ASCII 0x20–0x7D, no "="."""
     return bool(name) and all(0x20 <= ord(c) <= 0x7D and c != "=" for c in name)
@@ -117,6 +153,13 @@ class Picture:
     depth: int = 0
     colors: int = 0
     data: bytes = b""
+    # The block as it was read, and what it said then: written back as it was while nothing's changed
+    # (a description or media type that isn't valid UTF-8 / ASCII survives a save of other tags).
+    raw: bytes = field(default=b"", repr=False, compare=False)
+    _read_as: tuple = field(default=(), repr=False, compare=False)
+
+    def _fields(self) -> tuple:
+        return (self.type, self.mime, self.desc, self.width, self.height, self.depth, self.colors, bytes(self.data))
 
     @classmethod
     def parse(cls, block: bytes) -> Picture:
@@ -129,10 +172,14 @@ class Picture:
             data, _ = _take(block, at + 20, length)
         except struct.error as error:
             raise TagError("a picture block is cut short") from error
-        return cls(kind, mime.decode("ascii", "replace"), desc.decode("utf-8", "replace"),
-                   width, height, depth, colors, data)
+        picture = cls(kind, mime.decode("ascii", "replace"), desc.decode("utf-8", "replace"),
+                      width, height, depth, colors, data)
+        picture.raw, picture._read_as = bytes(block[: at + 20 + length]), picture._fields()
+        return picture
 
     def render(self) -> bytes:
+        if self.raw and self._read_as == self._fields():
+            return self.raw
         mime = self.mime.encode("ascii", "replace")
         desc = self.desc.encode("utf-8")
         return (struct.pack(">II", self.type, len(mime)) + mime + struct.pack(">I", len(desc)) + desc

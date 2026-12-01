@@ -886,7 +886,13 @@ class Player:
 
     def seek(self, seconds: float):
         with self._lock:
-            if self._session:
+            if self._session and self._session.ended:
+                # The song had run out (its stream finishing): it can't be sought in — start it again at the spot
+                paused = self._session.paused
+                self._start(self._current(), start_at=max(0.0, seconds))
+                if paused and self._session:
+                    self._session.set_paused(True)
+            elif self._session:
                 self._session.seek(seconds)
                 if self._session.local.remote:
                     self._position_hint(self._session._path, seconds)
@@ -1382,6 +1388,9 @@ class Player:
         if self._stops_after(current):
             self._stopped_after(current, following)
             return
+        if session.paused:   # pause pressed as the music ran out: stopped there, what's next ready for play
+            self._stop_ready(following)
+            return
         # A track that gave no music ends at once: repeating it (or going round a list of them)
         # would start stream after stream for ever.
         self._silent_run = 0 if session.delivered else self._silent_run + 1
@@ -1409,6 +1418,13 @@ class Player:
         with what comes next ready, so play carries on from it."""
         mode, track = self.stop_after, self._track_at(current)
         self.stop_after = None
+        self._stop_ready(following)
+        name = f"“{track.title}”" if track is not None and track.title else "this song"
+        self._message = ("Stopped at the end of the album, as asked" if mode == "album"
+                         else f"Stopped after {name}, as asked")
+
+    def _stop_ready(self, following):
+        """Stop, with what comes next (`following`, from _next_after) ready, so play carries on from it."""
         self._close_session()
         if isinstance(following, Queued):
             self._resume_with = following
@@ -1416,9 +1432,6 @@ class Player:
             self.index = following
         else:
             self.index = self._order[0] if self._order else 0  # the end of the list: ready to play it again
-        name = f"“{track.title}”" if track is not None and track.title else "this song"
-        self._message = ("Stopped at the end of the album, as asked" if mode == "album"
-                         else f"Stopped after {name}, as asked")
 
     def _advance_loop(self):
         # Runs on its own thread: PortAudio's finished-callback must not open streams itself. Between

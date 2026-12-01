@@ -63,11 +63,12 @@ from pathlib import Path
 
 from . import audiofile, library_sql, searchfold, settings
 from .audiofile import CuePath, CueRange
-from .browse import make_album
+from .browse import ALBUM_RULES, make_album
 from .library import (
     FLAC_DECODER_BITS,
     Album,
     Track,
+    cue_sheets_readable,
     flac_depth_problem,
     is_music_name,
     natural_key,
@@ -746,6 +747,8 @@ class LibraryDB:
             if version != library_sql.SCHEMA_VERSION and (version or tables):   # (read live: the schema's own)
                 _upgrade(con, version, tables)
             _create(con, fts_ok)
+            if con.execute("SELECT 1 FROM albums LIMIT 1").fetchone() is None:   # (no albums yet: made by today's rules)
+                con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('album_rules', ?)", (ALBUM_RULES,))
             _mark_undecodable_flac(con)
             con.execute("COMMIT")
         except BaseException:
@@ -850,6 +853,34 @@ class LibraryDB:
         with self._writing() as w:
             w.execute("UPDATE meta SET value = ? WHERE key = 'fold_version'", (searchfold.FOLD_VERSION,))
         return True
+
+    @property
+    def needs_regroup(self) -> bool:
+        """The albums' rows were made by other album rules (browse.ALBUM_RULES changed since, or a
+        file stored before it was noted): `regroup` makes them again."""
+        row = self._con().execute("SELECT value FROM meta WHERE key = 'album_rules'").fetchone()
+        return row is None or row[0] != ALBUM_RULES
+
+    def regroup(self, batch: int = 200, cancel: Callable[[], bool] | None = None) -> bool:
+        """Make every album's row again from its tracks by today's album rules (browse.make_album),
+        `batch` albums per transaction (the Library keeps working meanwhile; it reads the albums again
+        once, at the end). False when `cancel()` stopped it (the next call starts again)."""
+        con, last, done = self._con(), 0, True
+        while True:
+            ids = [row[0] for row in con.execute("SELECT id FROM albums WHERE id > ? ORDER BY id LIMIT ?",
+                                                 (last, batch))]
+            if not ids:
+                break
+            with self._writing(bump=False) as w:
+                self._rebuild_albums(w, ids)
+            last = ids[-1]
+            if cancel is not None and cancel():
+                done = False
+                break
+        with self._writing() as w:   # (what was made again is read: the generation goes up)
+            if done:
+                w.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('album_rules', ?)", (ALBUM_RULES,))
+        return done
 
     def counts(self) -> dict[str, int]:
         """How many folders, files, tracks and albums are stored, and files missing."""
@@ -1914,6 +1945,10 @@ def read_folder(root: str | Path, folder: str | Path, listing: dict[str, tuple[i
     for track in tracks:
         found.setdefault(os.path.basename(os.fspath(track.path)), []).append(track)
     retry = [name for name, got in found.items() if not got or any(t.unreadable for t in got)]
+    if whole and cue_sig and not cue_sheets_readable(folder):
+        # A sheet couldn't be read just now: the images it splits were stored whole, so they're read
+        # again next time (else the unchanged sheet would leave an album as one long track for good).
+        retry += [name for name, got in found.items() if got and name not in retry and all(t.cue is None for t in got)]
     return folder_result(root, folder, listing, {name: got for name, got in found.items() if got}, retry, cue_sig)
 
 

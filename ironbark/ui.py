@@ -497,6 +497,20 @@ class Tab:
     grown: int = field(default=-1, repr=False, compare=False)        # …the database's generation it last took in
     following: bool = field(default=False, repr=False, compare=False)  # …a check that the library hasn't changed since, under way
     follow_after: float = field(default=0.0, repr=False, compare=False)  # …not before then (monotonic): its playing song has gone
+    mixed: tuple | None = field(default=None, repr=False, compare=False)  # (tracks, count, a folder of singles?): singles()
+
+    def singles(self) -> bool:
+        """An album's tab whose songs don't share one album (browse.shared_album): a folder of
+        singles, named after its folder rather than after one single's album. Songs added to the
+        tab from elsewhere don't count. Worked out once per list."""
+        tracks = self.tracks
+        if self.kind not in ("album", "folder") or not isinstance(tracks, list) or not tracks:
+            return False
+        if self.mixed is None or self.mixed[0] is not tracks or self.mixed[1] != len(tracks):
+            folder = Path(self.path)
+            own = [t for t in tracks if album_folder(t.path) == folder]
+            self.mixed = (tracks, len(tracks), bool(own) and browse.shared_album(own) is None)
+        return self.mixed[2]
 
     def view_track(self) -> Track | None:
         """The track that represents this tab: the one it last played, else its first."""
@@ -525,6 +539,8 @@ class Tab:
         if self.kind == "playlist":
             return Path(self.path).stem
         if self.album_name:
+            if self.singles():
+                return Path(self.path).name   # "SINGLES", not the album of whichever single comes first
             return self.album_name  # "Madvillainy", not "Madvillain-Madvillainy (2004) FLAC"
         if self.kind == "library" and self.last_index < 0:
             return f"Library: {self.query}" if self.query else "Library"
@@ -1010,7 +1026,7 @@ class PlayerWindow:
         self.settings.finish()
         self.root.bind("<Escape>", lambda e: self._escape_settings(), add="+")
         self.new_menu = self._build_new_menu()
-        self.bar.add_btn.bind("<Button-3>", lambda e: self.open_new_menu())   # (the old menu, on a right-click)
+        self.bar.add_btn.bind(platforms.mouse_buttons(tk.TkVersion)[0], lambda e: self.open_new_menu())   # (the old menu, on a right-click)
 
         # Mini mode: built now, shown in place of the strip + body by toggle_mini.
         self.mini = MiniView(self.root, self.root, on_play=self.toggle_play, on_previous=self.player.previous,
@@ -2153,9 +2169,15 @@ class PlayerWindow:
         tab.info_requested = True
         if tab.kind in ("library", "playlist", "new"):
             return
+        index = None
+        if tab.kind in ("album", "folder"):
+            try:   # (only to name a folder of singles: never in the way of the label itself)
+                index = self._index()
+            except Exception:
+                log.exception("couldn't reach the library to name the tab %s", tab.path)
 
         def work():
-            name, artist, first, found = "", "", None, None
+            name, artist, first, found, asked = "", "", None, None, False
             try:
                 if tab.kind == "files":
                     first = next((Path(e) for e in tab.extras if Path(e).is_file()), None)
@@ -2167,12 +2189,21 @@ class PlayerWindow:
                     # A folder of several albums is named after whichever one it's playing.
                     if tab.kind == "album" or album_folder(first) == Path(tab.path):
                         name = found.album
+                    if name and index is not None:
+                        # A folder of singles: named as the Library lists it (its folder's name),
+                        # not after the album of whichever single comes first.
+                        asked = True
+                        album = index.album_of(Path(tab.path))
+                        if album is not None and not album.title:
+                            name = album.name
             except OSError:
                 log.info("couldn't look up the tab %s", tab.path, exc_info=True)
             except Exception:
                 log.exception("couldn't look up the tab %s", tab.path)
             finally:   # always published: the tab's label waits for it
                 tab.info = (name, artist, first, found.album if found is not None else "")
+                if asked:
+                    index.db.release()   # (this thread's connection)
 
         self.work.run(work, lambda _done: self._finish_tab_info(tab), name="tab-info")
 
@@ -3068,8 +3099,9 @@ class PlayerWindow:
         have = _keys_held(tab.tracks, [audiofile.key(t.path) for t in tracks]) if tab.tracks else set()
         if not tracks:
             message = f"No FLAC, WAV or MP3 files in “{album.name}”"
-        elif tab.kind != "playlist" and (Path(tab.path) == album or str(album) in tab.extras
-                                         or all(audiofile.key(t.path) in have for t in tracks)):
+        elif tab.kind != "playlist" and ((tab.kind != "files" and Path(tab.path) == album)   # (a files tab's
+                                         or str(album) in tab.extras                         #  path is only its first
+                                         or all(audiofile.key(t.path) in have for t in tracks)):   # song's folder)
             message = f"“{name}” is already in “{tab.title}”"
         elif tab.kind == "playlist":
             self.add_to_playlist(Path(tab.path), tracks)
@@ -3084,14 +3116,15 @@ class PlayerWindow:
             message = f"Opened “{name}” ({len(tracks)} songs) in the new tab"
         else:
             tab.extras.append(str(album))
+            new = [t for t in tracks if audiofile.key(t.path) not in have]   # (each song once, as on loading)
             if tab.tracks is not None:  # (not loaded yet: loading it will include the album)
-                tab.tracks = tab.tracks + tracks
+                tab.tracks = tab.tracks + new
                 index = self._tab_index(tab)
                 if index == self.playing_tab:
                     self.player.set_tracks(tab.tracks, keep_playing=True)
                 if index == self.current:
                     self._show_current_tab()
-            message = f"Added “{name}” ({len(tracks)} songs) to “{tab.title}”"
+            message = f"Added “{name}” ({len(new)} songs) to “{tab.title}”"
         self._set_notice(message)
         on_done(message)
 
@@ -3211,8 +3244,11 @@ class PlayerWindow:
 
     # -- the library index --------------------------------------------------------------------------
     def _index(self) -> library_index.LibraryIndex:
-        """The library (nothing is read here: safe on this thread; its reads belong on workers)."""
-        return library_index.shared(self._library_roots())
+        """The library (nothing is read here: safe on this thread; its reads belong on workers). The
+        library folders not read just now (Local network access off) stay library folders, what's
+        stored for them kept for when they're read again."""
+        allowed = self._library_roots()
+        return library_index.shared(allowed, kept=[f for f in library_folders(self.prefs) if f not in allowed])
 
     def _refresh_index(self):
         """Bring the library database up to date in the background (only changed files are
@@ -3279,7 +3315,8 @@ class PlayerWindow:
 
         def work():
             try:
-                return index.db.search_songs(query, 200).rows
+                # (only the library folders read now: none kept aside, while Local network access is off)
+                return [hit for hit in index.db.search_songs(query, 200).rows if index.holds(hit.track.path)]
             except Exception:
                 log.exception("the library search for the track list failed")
                 return []

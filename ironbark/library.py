@@ -729,6 +729,23 @@ def play_order(folder: Path, tracks: list[Track]) -> list[Track]:
 
 
 # -- CUE sheets: one long file, listed as its tracks ----------------------------
+def cue_sheets_readable(folder: str | Path) -> bool:
+    """Could the folder's CUE sheets all be read just now? False when the folder couldn't be listed
+    or a sheet couldn't be opened (a network drive dropping out, a sheet open in an editor): its
+    images are then left whole this time, and must be read again (library_db.read_folder)."""
+    try:
+        cues = [p for p in Path(folder).iterdir()
+                if p.suffix.lower() == ".cue" and not p.name.startswith("._") and p.is_file()]
+    except OSError:
+        return False
+    for cue in cues:
+        try:
+            cuesheet.read(cue)
+        except OSError:
+            return False
+    return True
+
+
 def _sheets_in(folder: Path) -> list[cuesheet.CueSheet]:
     sheets = []
     for cue in cuesheet.cue_files(folder):

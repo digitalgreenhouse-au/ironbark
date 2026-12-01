@@ -325,6 +325,19 @@ def test_a_look_brings_search_texts_folded_another_way_up_to_date(tmp_path, db):
     assert not db.needs_refold and all(row[0] for row in db._con().execute("SELECT haystack FROM tracks"))
 
 
+def test_a_look_makes_album_rows_from_older_album_rules_again(tmp_path, db):
+    root = tree(tmp_path / "Music", {"Bjork": 2})
+    look = Indexer(db, reader=Reader())
+    look.check([root])
+    want = db.albums()
+    with db._writing():   # (as if made by older album rules)
+        db._con().execute("UPDATE albums SET title = 'Wrong', artist = 'Someone else'")
+        db._con().execute("DELETE FROM meta WHERE key = 'album_rules'")
+    assert db.needs_regroup
+    look.check([root])
+    assert not db.needs_regroup and db.albums() == want
+
+
 # -- cancel and carry on ---------------------------------------------------------------------------------
 def test_a_cancelled_first_look_carries_on_and_ends_equal_to_one_that_wasnt(tmp_path):
     root = tree(tmp_path / "Music", {f"Album {n:02d}": 3 for n in range(12)})
@@ -491,6 +504,29 @@ def test_cue_folders_are_read_whole_and_only_when_they_change(tmp_path, db):
     sheet.unlink()                                        # the sheet goes: it held CUE tracks, so read whole
     look.check([root])
     assert read == [image] and [t.title for t in db.album_tracks(root / "Live")] == ["Image"]
+
+
+def test_a_cue_sheet_that_couldnt_be_read_is_read_again_next_time(tmp_path, db, monkeypatch):
+    """The sheet locked (an editor has it) or a network blip as its folder is read: the image is
+    stored whole this time, and read again — and split — at the next look, though nothing changed.
+    (It used to stay one long track until the files changed or the library was rebuilt.)"""
+    from ironbark import cuesheet
+    root = tmp_path / "Music"
+    cue_image(root / "Live")
+    real_read, locked = cuesheet.read, {"on": True}
+
+    def read(path, *args, **kwargs):
+        if locked["on"]:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(cuesheet, "read", read)
+    look = Indexer(db)
+    look.check([root])
+    assert [t.title for t in db.album_tracks(root / "Live", check=False)] == ["Image"]
+    locked["on"] = False
+    look.check([root])
+    assert [t.title for t in db.album_tracks(root / "Live")] == ["Part 1", "Part 2", "Part 3"]
 
 
 # -- worker processes ------------------------------------------------------------------------------------
@@ -934,6 +970,46 @@ def test_the_worker_processes_count_the_files_they_read(tmp_path):
     finally:
         pool.shutdown()
     assert indexer.files_read_so_far() - before == 3 and result is not None
+
+
+def test_a_library_folder_set_aside_keeps_what_was_stored_for_it(db, tmp_path):
+    """Local network access off: the network library folders aren't looked at (the indexer is given
+    them as `keep`), but they stay library folders and nothing stored for them goes — so switching it
+    on again reads nothing afresh. (They used to be dropped like a folder taken off the library: every
+    song read again over the network, "Recently added" reset.)"""
+    local, share = tmp_path / "Local", tmp_path / "Share"   # (Share stands in for Y:\MUSIC)
+    flac(local / "Album A" / "01 One.flac")
+    flac(share / "Album B" / "01 Two.flac")
+    reader = Reader()
+    ix = Indexer(db, reader=reader)
+    ix.check([local, share])
+    assert len(reader.read) == 2
+    before = db.counts()
+    diff = ix.check([local], keep=[share])                 # switched off
+    assert diff.nothing and not diff.removed
+    assert {Path(r) for r in db.roots()} == {local, share} and db.counts() == before
+    reader.read.clear()
+    diff = ix.check([local, share])                        # on again
+    assert diff.nothing and reader.read == []              # nothing read again
+
+
+def test_the_index_hides_the_folders_set_aside(tmp_path, monkeypatch):
+    local, share = tmp_path / "Local", tmp_path / "Share"
+    flac(local / "Album A" / "01 One.flac")
+    flac(share / "Album B" / "01 Two.flac")
+    monkeypatch.setattr(library_db, "db_path", lambda: tmp_path / "library.db")
+    library_index.close_shared()
+    try:
+        index = library_index.shared([local, share])
+        index.refresh()
+        assert {a.path.name for a in index.albums()} == {"Album A", "Album B"}
+        index = library_index.shared([local], kept=[share])
+        index.refresh()
+        assert {a.path.name for a in index.albums()} == {"Album A"}   # (not shown while set aside…)
+        assert {Path(r) for r in index.db.roots()} == {local, share}   # (…but still stored)
+        assert not index.holds(share / "Album B" / "01 Two.flac")
+    finally:
+        library_index.close_shared()
 
 
 def test_a_rebuild_lists_a_song_added_since_the_last_look(tmp_path, db):

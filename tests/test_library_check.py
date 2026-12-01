@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from ironbark import library_check, library_db
+from ironbark import audiofile, library_check, library_db
 from ironbark.analysis import Analysis, analyse
 from ironbark.formats import FormatFlags, HdcdResult, MqaResult, PreEmphasis
 from ironbark.indexer import Indexer
@@ -490,3 +490,47 @@ def test_the_choice_is_a_setting_checked_on_load():
     assert settings._checked({"library_check": "paused"}) == {"library_check": "paused"}
     assert settings._checked({"library_check": "sometimes"}) == {}
     assert settings._checked({"library_check": 1}) == {}
+
+
+@pytest.mark.parametrize("error", [
+    lambda: audiofile.NotCached("no complete copy yet"),
+    lambda: audiofile.DownloadFailed("the server refused it"),
+    lambda: audiofile.Waiting(0, "patience"),
+    lambda: PermissionError(13, "in use"),
+])
+def test_a_song_that_cant_be_read_just_now_is_not_called_damaged(music, monkeypatch, error):
+    """A network song with no complete copy here yet, one that won't download, or a file another
+    program has locked is no fault of the file: tried again later, never stored as damaged."""
+    path = music / "Fine" / "01 Fine.flac"
+
+    def refuse(*args, **kwargs):
+        raise error()
+
+    monkeypatch.setattr(library_check.analysis, "analyse", refuse)
+    assert library_check.check_song(Song("k", path, 16, 0, 3.0, RATE)).state == "gone"
+
+
+def test_a_song_that_wont_open_is_still_damaged(music):
+    path = music / "Fine" / "01 Fine.flac"
+    path.write_bytes(b"fLaC" + bytes(200))   # (a FLAC whose header is nonsense)
+    outcome = library_check.check_song(Song("k", path, 16, 0, 3.0, RATE))
+    assert outcome.state == "done" and outcome.result.damaged_at == 0.0
+
+
+def test_the_checks_wait_for_a_network_copy_ends_with_its_cancel(monkeypatch, tmp_path):
+    """analyse hands its cancel to the open, so a check stopped (another song) stops waiting for the
+    network copy too, instead of sitting out the cache's wait."""
+    from ironbark import analysis
+    seen = {}
+
+    def open_(path, *, cancel=None, **kwargs):
+        seen["cancel"] = cancel
+        raise audiofile.NotCached("no copy")
+
+    monkeypatch.setattr(audiofile, "open", open_)
+    stop = threading.Event()
+    with pytest.raises(audiofile.NotCached):
+        analysis.analyse(tmp_path / "x.flac", 16, 0, cancel=stop)
+    assert seen["cancel"] is not None and not seen["cancel"]()
+    stop.set()
+    assert seen["cancel"]()

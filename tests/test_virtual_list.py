@@ -419,3 +419,108 @@ def test_a_new_source_lets_go_of_the_row_lit_under_the_pointer(root):
     assert "hover" not in vt.tree.item("k2", "tags") and vt.hovered is None
     vt.set_hover(5)
     assert [iid for iid in vt.tree.get_children() if "hover" in vt.tree.item(iid, "tags")] == ["k5"]
+
+
+def _apart(vt, iid, **modifiers):
+    """_click, timed by Tk as ten seconds after the one before (so Tk itself never pairs two of them
+    into a double-click: only the list's own late double-click can)."""
+    global _tk_time
+    _tk_time += 10_000
+    state = (0x1 if modifiers.get("shift") else 0) | (0x4 if modifiers.get("ctrl") else 0)
+    x, y, _w, h = vt.tree.bbox(iid)
+    vt.tree.event_generate("<ButtonPress-1>", x=x + 5, y=y + h // 2, state=state, time=_tk_time)
+    vt.tree.event_generate("<ButtonRelease-1>", x=x + 5, y=y + h // 2, state=state | 0x100, time=_tk_time + 50)
+    vt.tree.update()
+
+
+_tk_time = 0
+
+
+class _Clock:
+    """A clock the test moves by hand."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _late_pair(root, vt, clock, first_iid, second_iid, draw_s, gap_s, **modifiers):
+    """Two clicks as a slow computer delivers them: the first, the list drawn `draw_s` later, the
+    second `gap_s` after that (Tk reads both too far apart for a double-click of its own)."""
+    _apart(vt, first_iid, **modifiers)       # (its own update runs the idle redraw: timed below instead)
+    vt._painted_at = None
+    clock.now += draw_s
+    vt._press_painted()                      # the list drawn again after the first press
+    clock.now += gap_s
+    _apart(vt, second_iid, **modifiers)
+    root.update()
+
+
+def test_a_double_click_the_list_was_too_slow_to_see_still_activates(root):
+    """A click whose redraw takes a second or more (a busy graphics card) makes Tk read the second
+    click late and take it for a new single click: the list counts it as the double-click it was."""
+    chosen = []
+    vt = make(root, Numbers(50), on_activate=chosen.append)
+    clock = vt._clock = _Clock()
+    _late_pair(root, vt, clock, "r3", "r3", draw_s=1.2, gap_s=0.05)
+    assert chosen == [3]
+    _apart(vt, "r3")                         # a third click straight after isn't another double-click
+    root.update()
+    assert chosen == [3]
+
+
+def test_a_quick_list_keeps_its_single_clicks_single(root):
+    chosen = []
+    vt = make(root, Numbers(50), on_activate=chosen.append)
+    clock = vt._clock = _Clock()
+    _late_pair(root, vt, clock, "r3", "r3", draw_s=0.01, gap_s=0.6)    # drawn at once; clicked again later
+    _late_pair(root, vt, clock, "r3", "r3", draw_s=1.2, gap_s=0.7)     # slow, but clicked again well after
+    _late_pair(root, vt, clock, "r3", "r4", draw_s=1.2, gap_s=0.05)    # slow, but another row
+    _late_pair(root, vt, clock, "r5", "r5", draw_s=1.2, gap_s=0.05, ctrl=True)   # Ctrl+clicks pick rows
+    assert chosen == []
+    vt.multiple = True
+    _late_pair(root, vt, clock, "r6", "r6", draw_s=4.0, gap_s=0.05)    # too long after the first press
+    assert chosen == []
+
+
+def test_a_click_while_the_list_is_still_busy_drawing_counts_as_the_double_click(root):
+    """Both clicks read before the list was drawn after the first (the window busy the whole time)."""
+    chosen = []
+    vt = make(root, Numbers(50), on_activate=chosen.append)
+    clock = vt._clock = _Clock()
+    _apart(vt, "r2")
+    vt._painted_at = None                    # (not drawn yet)
+    clock.now += 0.9
+    _apart(vt, "r2")
+    assert chosen == [2]
+
+
+def test_a_new_list_forgets_the_last_click(root):
+    chosen = []
+    vt = make(root, Numbers(50), on_activate=chosen.append)
+    clock = vt._clock = _Clock()
+    _apart(vt, "r3")
+    vt._painted_at = None
+    clock.now += 1.2
+    vt._press_painted()
+    vt.set_source(Numbers(40))               # (row 3 may be another song now)
+    root.update()
+    clock.now += 0.05
+    _apart(vt, "r3")
+    assert chosen == []
+
+
+def test_a_really_slow_redraw_after_the_first_click_still_lets_the_second_make_a_double_click(root):
+    """End to end on the real clock: the first click's idle-time drawing takes 0.3 s (as on a computer
+    whose graphics are busy); the second click, read straight after, plays the row."""
+    import time as clock
+
+    chosen = []
+    vt = make(root, Numbers(50), on_activate=chosen.append)
+    vt.tree.bind("<ButtonPress-1>", lambda e: vt.tree.after_idle(lambda: clock.sleep(0.3)), add="+")
+    _apart(vt, "r4")                         # (its update draws the list: 0.3 s)
+    assert vt._painted_at is not None and vt._painted_at - vt._last_press[3] >= 0.3
+    _apart(vt, "r4")
+    assert chosen == [4]

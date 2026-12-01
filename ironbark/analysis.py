@@ -381,6 +381,24 @@ def find_cutoff(power: np.ndarray, rate: int) -> tuple[float | None, bool]:
     return cutoff, sharp
 
 
+def unreadable_now(error: BaseException) -> str:
+    """Why a file couldn't be opened for a check just now, when that's no fault of the file — a
+    network song with no complete copy here yet (or one that won't download), a file another program
+    has locked, one moved or deleted meanwhile — in plain words; "" when it's the file itself (it won't
+    open: damaged from the start)."""
+    if isinstance(error, audiofile.NotCached):
+        return "it hasn't finished downloading from the network yet: try again once it has"
+    if isinstance(error, audiofile.DownloadFailed):
+        return f"its copy couldn't be fetched from the network ({error})"
+    if isinstance(error, audiofile.Waiting):
+        return "it's still downloading from the network: try again once it has"
+    if isinstance(error, PermissionError):
+        return "another program has it open just now: try again in a moment"
+    if isinstance(error, FileNotFoundError):
+        return "it isn't where it was any more (moved, renamed or deleted)"
+    return ""
+
+
 def analyse(
     path: str | Path,
     bits: int,
@@ -388,11 +406,11 @@ def analyse(
     progress: Callable[[float], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> Analysis | None:
-    """Returns None if cancelled."""
+    """Returns None if cancelled. (A wait for a network copy ends when `cancel` is set, too.)"""
     md5 = hashlib.md5()
     rms_blocks: list[np.ndarray] = []
     peak_blocks: list[np.ndarray] = []
-    with audiofile.open(path) as f:
+    with audiofile.open(path, cancel=cancel.is_set if cancel is not None else None) as f:
         rate, channels = f.samplerate, f.channels
         file_bits = SUBTYPE_BITS.get(f.subtype)
         is_float = f.subtype in FLOAT_SUBTYPES

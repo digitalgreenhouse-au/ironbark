@@ -253,7 +253,7 @@ def test_the_self_checks_window_never_reads_the_users_music(monkeypatch):
 
     looked, started = [], []
     real = library_index.shared
-    monkeypatch.setattr(library_index, "shared", lambda roots: looked.append(list(roots)) or real(roots))
+    monkeypatch.setattr(library_index, "shared", lambda roots, **kw: looked.append(list(roots)) or real(roots, **kw))
     monkeypatch.setattr(PlayerWindow, "_start_cache", lambda self: started.append(self))
     # Even with Local network access on by default, the check window keeps the cache off.
     monkeypatch.setitem(settings.DEFAULTS, "local_network", True)
