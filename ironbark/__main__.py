@@ -10,11 +10,13 @@ import argparse
 import datetime
 import faulthandler
 import logging
+import os
 import sys
 import threading
 import time
 import tkinter as tk
 import traceback
+from pathlib import Path
 
 from . import APP_NAME, __version__, appicon, crash, experiments, instance, logs, platforms, settings
 
@@ -215,6 +217,7 @@ def _start_crash_log() -> None:
         # How the last run ended, before this one writes anything (crash.closed_unexpectedly).
         earlier = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
         crash.note_last_run(earlier)
+        earlier = _tidy_crash_log(path, earlier)
         if path.exists() and path.stat().st_size > 1_000_000:  # keep it from growing forever
             path.replace(path.with_suffix(".old.log"))
             earlier = ""
@@ -231,9 +234,33 @@ def _start_crash_log() -> None:
         lines += (f"\n--- {APP_NAME} {__version__} started {datetime.datetime.now():%d/%m/%Y %H:%M:%S}"
                   f"{trying} ---\n")
         _write_crash_log(lines)
-        faulthandler.enable(file=_crash_file, all_threads=True)
+        # On Windows faulthandler also writes for exceptions that are handled a moment later and the
+        # player carries on (crash.py's notes). Listing every thread then reads other threads' stacks
+        # while they keep running, which can itself crash the player: there, only the thread the
+        # exception is on is listed. (Elsewhere it writes only for a crash, when nothing else runs on.)
+        faulthandler.enable(file=_crash_file, all_threads=not platforms.IS_WINDOWS)
     threading.excepthook = _log_thread_error
     sys.excepthook = _log_uncaught
+
+
+def _tidy_crash_log(path: Path, text: str) -> str:
+    """crash.log with the handled Windows exceptions of runs that closed normally folded into a line
+    each (crash.tidy_handled), saved in its place before this run adds to it. Returns the text as it
+    now stands; on a failure to save, the file is left as it was (only tidier is lost)."""
+    tidied = crash.tidy_handled(text)
+    if tidied == text:
+        return text
+    spare = path.with_name(path.name + ".tidy")
+    try:
+        spare.write_text(tidied, encoding="utf-8", errors="backslashreplace")
+        os.replace(spare, path)
+    except OSError:
+        try:
+            spare.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return text
+    return tidied
 
 
 def _write_crash_log(text: str, stream=None) -> None:
