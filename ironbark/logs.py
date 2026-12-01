@@ -5,8 +5,9 @@ player's own notes of what it's doing (INFO and DEBUG), for tracking down a prob
 libraries stay at warnings either way. The file is kept small: at MAX_BYTES it moves to app.log.1
 (app.log.2 …) and the oldest goes, so FILES files at most.
 
-crash.log is separate and stays: it is where a hard crash's traceback of every thread lands
-(faulthandler writes straight into it), and every error is written there too.
+crash.log is separate and stays: it is where a hard crash's traceback lands (faulthandler writes
+straight into it: every thread's, or on Windows the crashing thread's — see __main__), and every error
+is written there too.
 """
 
 from __future__ import annotations

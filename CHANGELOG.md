@@ -4,6 +4,16 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.9 — 01/12/2026
+
+- Fix (Windows): crash.log no longer fills up with "Windows fatal exception" entries, each followed
+  by a list of every thread, from runs that were fine. Python's crash recorder writes one for every
+  error Windows raises inside the player, even one that Windows or a library deals with a moment
+  later. Listing every thread while the others keep running could itself crash the player, so on
+  Windows only the thread the error is on is listed now. At the next start, a run that closed
+  normally keeps one plain line for them ("Windows reported 4 exceptions here that were handled…"),
+  earlier runs included. A run that didn't close normally is left exactly as it was.
+
 ## 0.55.8 — 01/12/2026
 
 - The fixes of 0.55.4 (below), made on a separate line and confirmed on a Mac, are now part of the
