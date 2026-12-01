@@ -4,6 +4,12 @@ Ironbark follows [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH �
 something, a MINOR adds a feature; MAJOR stays 0 until version 1.0. The version is shown at the
 bottom of Settings. Dates are dd/mm/yyyy. Newest first.
 
+## 0.55.8 — 01/12/2026
+
+- The fixes of 0.55.4 (below), made on a separate line and confirmed on a Mac, are now part of the
+  main line: on the Mac a tooltip can no longer appear as an empty box, and on every system a
+  tooltip goes away once the pointer has left; Needs a look says "Nothing needs a look" once.
+
 ## 0.55.7 — 30/11/2026
 
 - Fix: a folder of singles — songs from many different albums kept together in one folder — is now
@@ -52,6 +58,15 @@ Fixes from a full review of the code:
   reads the second click once the list has been drawn after the first, and had been taking it for a
   new single click, so a song could take several clicks to start. The list now counts it as the
   double-click it was. (0.55.4 is a fix on a separate line that has not been released yet.)
+
+## 0.55.4 — 28/10/2026
+
+- Mac: a tooltip is built and placed before it's shown, and has the tooltip's colour behind it, so it
+  can no longer appear as an empty white box (seen on the status dot and in Settings). On every
+  system a tooltip also goes away when the pointer has left, even if the leave wasn't reported.
+- Needs a look: with the quality check finished and nothing found, the status line says
+  "Every song checked (7 songs) · Nothing needs a look" instead of saying it twice.
+- Tests: Rebuild the library… lists a song copied into a library folder just before.
 
 ## 0.55.3 — 28/10/2026
 

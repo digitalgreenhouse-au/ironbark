@@ -368,3 +368,16 @@ def test_the_check_holds_off_while_a_blind_test_window_is_open(root):
     window.destroy()                              # (its children's Destroy events don't count)
     root.update()
     assert holds == [("abx", True), ("abx", False)]
+
+
+def test_needs_a_look_says_every_song_checked_once_when_nothing_was_found():
+    """The Mac's 0.52.5 check: a finished check that found nothing read "Every song checked (7 songs) ·
+    Every song checked: nothing needs a look". It says it once."""
+    from ironbark.library_view import LibraryView
+
+    view = SimpleNamespace(checker=SimpleNamespace(status=Status(state="on", done=7, total=7)), view="needs_look",
+                           _query=lambda: "")
+    view._check_note = lambda: LibraryView._check_note(view)
+    assert LibraryView._needs_look_text(view, [], 0) == "Every song checked (7 songs) · Nothing needs a look"
+    view.view = "albums"                          # (no note there: the one line says it all)
+    assert LibraryView._needs_look_text(view, [], 0) == "Every song checked: nothing needs a look"
