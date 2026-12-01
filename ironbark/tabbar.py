@@ -486,8 +486,11 @@ class TabBar(tk.Frame):
         c.bind("<Double-Button-1>", self._double)
         c.bind("<B1-Motion>", self._drag_motion)
         c.bind("<ButtonRelease-1>", self._released)
-        c.bind("<Button-2>", self._middle)            # middle-click closes, as in browsers
-        c.bind("<Button-3>", self._right)
+        right, middle = platforms.mouse_buttons(tk.TkVersion)
+        c.bind(middle, self._middle)                  # middle-click closes, as in browsers
+        c.bind(right, self._right)
+        if platforms.IS_MAC:
+            c.bind("<Control-Button-1>", self._right)  # (the Mac's right-click on a one-button mouse)
         c.bind("<MouseWheel>", self._wheel)
         c.bind("<Motion>", lambda e: self._pointer(e.x, e.y))
         c.bind("<Leave>", lambda e: self._pointer(None, None))

@@ -354,9 +354,9 @@ def check_song(song: Song, cancel=None) -> Outcome:
         result = analysis.analyse(song.path, song.bits, song.md5, cancel=cancel)
     except audiofile.Unsupported:
         return Outcome("done", file)
-    except (OSError, RuntimeError):
-        if _file_now(song.path) is None:
-            return Outcome("gone")
+    except (OSError, RuntimeError, audiofile.Waiting) as error:
+        if _file_now(song.path) is None or analysis.unreadable_now(error):
+            return Outcome("gone")   # (no copy here yet, locked, moved: not the file's fault)
         # It won't even open: damaged from the start (as Now Playing's Check says it).
         result = Analysis(md5_ok=False, dr=None, peak_dbfs=float("-inf"), damaged_at=0.0, duration=song.duration)
     if result is None:

@@ -16,6 +16,10 @@ that's already part of a selection of several keeps them all (so they can be dra
 let go without dragging and just that row is selected. Tk itself never selects anything here
 (its selectmode is "none"): the list paints the selected rows on show.
 
+A double-click acts on its row (`on_activate`) even when the computer is slow to draw: Tk reads the
+second click only once the list has been drawn after the first, and then thinks it too late for a
+double-click, so the list counts it as one itself (`_late_double`).
+
 A source is anything with `len()` and `row(i)` → (key, values, tags) or (key, values, tags, text).
 The key is the row's id in the Treeview while it's on show (so a right-click, a drag — TreeDrag —
 or a test can name it); `text` goes in the tree column (#0: a group's fold arrow). A row tagged
@@ -55,6 +59,12 @@ CELL_ROOM = 10          # px at 100%: a cell's own padding, left out of the room
 UNSIZED_PAGE = 60       # rows put in a list not laid out yet (its first <Configure> sets the real page)
 KEEP_REMAP = 20_000     # a selection of more rows than this isn't carried over to a changed list (just its row)
 DRAG_SLOP = 6           # px at 100%: a press that moves less than this before its release is a click
+# A double-click the window was too slow to see (see _late_double). Tk times a click when it reads it,
+# not when it happened, so while the list is still being drawn after the first click the second one
+# is read late and Tk takes it for a new single click.
+DOUBLE_CLICK_S = 0.5    # the second press, this soon after the list was drawn again, makes a double-click…
+SLOW_PAINT_S = 0.1      # …when drawing it after the first press took at least this long
+LATE_DOUBLE_MAX_S = 3.0  # never more than this after the first press
 ELLIPSIS = "…"
 OPEN_MARK, CLOSED_MARK = "▾", "▸"   # a group heading's arrow (in the tree column)
 CLASS_TAG = "IronbarkVirtualTree"
@@ -230,6 +240,9 @@ class VirtualTree:
         self._style_fonts: dict[str, tkfont.Font] = {}  # a style's font (as Tk names it) -> it, for measuring
         self._typed, self._typed_at = "", 0.0
         self._held: tuple[int, int, int] | None = None   # (row, x, y): pressed on a selection of several
+        self._clock = time.monotonic
+        self._last_press: tuple[int, int, int, float] | None = None   # (row, x, y, when): the last plain press
+        self._painted_at: float | None = None   # when the list was next drawn after it (None: not yet)
 
         self.frame = ttk.Frame(parent)
         # height=4: ask for little, then grow into whatever room the window gives the list.
@@ -300,6 +313,7 @@ class VirtualTree:
         if keep and self.multiple and 1 < len(self.chosen) <= KEEP_REMAP:
             old_keys = [key for key in (self._key_of(i) for i in self.chosen) if key is not None]
         self.set_hover(None)   # (Tk's row lit now may be drawn again unchanged: it mustn't stay lit)
+        self._last_press = None   # (its row may be another song in the new list)
         self.source = source
         self.chosen = Ranges()
         self.selected = self.anchor = None
@@ -759,10 +773,22 @@ class VirtualTree:
         selected for a drag; let go without dragging and just that row is selected."""
         self._held = None
         if self.tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+            self._last_press = None
             return
         index = self.index_at(event.y)
         if index is None:
+            self._last_press = None
             return
+        if self._late_double(index, event):
+            self._last_press = None
+            self._activate(index, event.x)
+            return
+        if event.state & (_SHIFT | _CONTROL):
+            self._last_press = None
+        else:
+            self._last_press = (index, event.x, event.y, self._clock())
+            self._painted_at = None
+            self.tree.after_idle(self._after_redraw)
         if self.multiple and event.state & _SHIFT:
             self.extend_to(index, see=False)
         elif self.multiple and event.state & _CONTROL:
@@ -824,11 +850,48 @@ class VirtualTree:
         index = self.index_at(event.y)
         if index is None or self.tree.identify_region(event.x, event.y) not in ("cell", "tree"):
             return
+        self._last_press = None
+        self._activate(index, event.x)
+
+    def _activate(self, index: int, x: int):
+        """A double-click on a row: a group heading folds or opens (not on its arrow, which a click
+        already does), a row is acted on (on_activate)."""
         if self.is_group(index):
-            if self.on_toggle is not None and self.tree.identify_column(event.x) != "#0":
+            if self.on_toggle is not None and self.tree.identify_column(x) != "#0":
                 self.on_toggle(index)
         elif self.on_activate is not None:
             self.on_activate(index)
+
+    def _after_redraw(self):
+        """Run with the redraws a press asked for (Tk draws when idle). Whatever this press's other
+        bindings asked to draw is in this same idle round, so the time is taken in the next one:
+        straight after it, or — clicks having come in meanwhile — once they've been handled
+        (_late_double then finds the list still busy)."""
+        try:
+            self.tree.after_idle(self._press_painted)
+        except tk.TclError:   # (the list has gone)
+            pass
+
+    def _press_painted(self):
+        self._painted_at = self._clock()
+
+    def _late_double(self, index: int, event) -> bool:
+        """Is this press the second of a double-click that Tk missed because the list was slow to
+        draw the first? It is when the first press was on the same row (and spot), drawing after it
+        took SLOW_PAINT_S or more, and this one came within DOUBLE_CLICK_S of the list being drawn
+        (or while it was still busy). A list that draws quickly never gets here with a double-click:
+        Tk sees those itself."""
+        last = self._last_press
+        if last is None or event.state & (_SHIFT | _CONTROL):
+            return False
+        row, x, y, pressed_at = last
+        if row != index or max(abs(event.x - x), abs(event.y - y)) >= theme.px(DRAG_SLOP):
+            return False
+        now = self._clock()
+        if now - pressed_at >= LATE_DOUBLE_MAX_S:
+            return False
+        painted = self._painted_at if self._painted_at is not None else now   # (None: still busy)
+        return painted - pressed_at >= SLOW_PAINT_S and now - painted < DOUBLE_CLICK_S
 
     def _sideways(self, right: bool):
         """← / → on a group heading folds / opens it (← on a row inside a group goes to its heading).

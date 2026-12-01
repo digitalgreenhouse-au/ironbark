@@ -46,6 +46,16 @@ MINIMISED_STAYS_MAPPED = IS_LINUX
 # The keyboard's menu key. X11 calls it Menu: "App" is no X11 key name, and Tk refuses a binding to it.
 MENU_KEY = "<App>" if IS_WINDOWS or IS_MAC else "<Menu>"
 
+
+def mouse_buttons(tk_version: float, mac: bool = IS_MAC) -> tuple[str, str]:
+    """(the right-click, the middle-click) as Tk names them here (`tk_version`: tkinter.TkVersion — the
+    windows pass it in, so this module never loads the toolkit). Tk 8.6 on the Mac (Aqua) numbers the
+    right button 2 and the middle one 3, the other way round from Windows and X11 (IDLE binds its menu
+    to button 2 on the Mac for this reason); Tk 8.7 and 9 number them as everywhere else."""
+    if mac and tk_version < 8.7:
+        return "<Button-2>", "<Button-3>"
+    return "<Button-3>", "<Button-2>"
+
 # engine.py: paused in bit-perfect for PAUSE_RELEASE_S, the device is let go (other apps are silent
 # while it's held; play carries on from the same spot). On Windows the exclusive stream stays open
 # while paused, as it always has: let go, another app could take the device and bit-perfect would

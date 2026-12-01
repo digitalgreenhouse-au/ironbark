@@ -4,6 +4,12 @@ year or composer, or listed newest first; and the sort order for each column.
 - **Album artist vs track artist**: an album is listed under its album-artist tag. Without one,
   under the artist when every track has the same one; a compilation (tagged as one, or tracks by
   several artists with no album artist) goes under **Various Artists**.
+- **A folder of singles** (songs from many albums in one folder): a folder of music is listed as
+  one album, but its songs only count as one album when one album tag is on more than half of the
+  tagged ones (`shared_album`). A folder whose songs don't share one is listed under its own
+  name, by Various Artists — or by the one artist when every song is theirs — and with a year only
+  when most of its songs share it. It never borrows the album, artist or year of whichever single
+  happens to be most common in it.
 - **Genres / composers**: a tag can hold several ("Rock; Pop"); the album is listed under each.
 - **Sorting**: names sort the way people expect — "The Beatles" under B, "2" before "10".
 """
@@ -28,11 +34,45 @@ VIEW_TITLES = {"albums": "Albums", "artists": "Artists", "genres": "Genres", "ye
 COLUMNS = ("album", "artist", "year", "quality", "tracks", "added")
 # The sort each view starts with: (column, newest/biggest first?)
 DEFAULT_SORT = {"recent": ("added", True)}
+# The album rules' version (make_album): bump it when they change, and the library database makes
+# every album's row again in the background (library_db.LibraryDB.regroup).
+ALBUM_RULES = 2   # 2: a folder of singles is listed under its own name (shared_album)
 
 
 def split_values(text: str) -> list[str]:
     """ "Rock; Pop" -> ["Rock", "Pop"] (the index joins several values of a tag with "; ")."""
     return [part.strip() for part in (text or "").split(";") if part.strip()]
+
+
+def _shared(values):
+    """The value on more than half of the non-empty `values` (None when none is)."""
+    counted = Counter(v for v in values if v)
+    if counted:
+        value, count = counted.most_common(1)[0]
+        if count * 2 > counted.total():
+            return value
+    return None
+
+
+def shared_album(tracks) -> str | None:
+    """The album tag a folder's songs share: the one on more than half of the songs that have an
+    album tag ("" when none has one). None when they don't share one — a folder of singles, songs
+    from many albums (see the module notes)."""
+    albums = [t.album for t in tracks if t.album]
+    return _shared(albums) if albums else ""
+
+
+def singles_artist(tracks) -> str:
+    """Who a folder of singles is by: the one artist when every song is theirs (album artist, else
+    artist; case and spaces ignored), else Various Artists ("" when none is tagged)."""
+    names: dict[str, str] = {}
+    for track in tracks:
+        who = (track.album_artist or track.artist).strip()
+        if who:
+            names.setdefault(who.casefold(), who)
+    if len(names) > 1:
+        return VARIOUS
+    return next(iter(names.values()), "")
 
 
 def album_artist(tracks: list[Track]) -> str:
@@ -63,14 +103,19 @@ def _distinct(texts) -> tuple[str, ...]:
 
 
 def make_album(folder: Path, tracks: list[Track], added: float = 0.0) -> Album:
-    """One Album (an album folder's tracks, already in play order) with its browse details."""
+    """One Album (an album folder's tracks, already in play order) with its browse details. A folder
+    of singles (shared_album None) has no title, singles_artist's artist, and a year only when most
+    of its songs share one."""
     first = next((t for t in tracks if t.sample_rate), tracks[0] if tracks else None)
     codecs = tuple(sorted({t.codec for t in tracks}))
+    title = shared_album(tracks)
+    one_album = title is not None
     return Album(path=folder, name=folder.name, track_count=len(tracks),
                  sample_rate=first.sample_rate if first else 0, bits=first.bits if first else 0, codecs=codecs,
-                 artist=album_artist(tracks), year=_most_common(t.year for t in tracks),
+                 artist=album_artist(tracks) if one_album else singles_artist(tracks),
+                 year=(_most_common if one_album else _shared)(t.year for t in tracks),
                  genres=_distinct(t.genre for t in tracks), composers=_distinct(t.composer for t in tracks),
-                 added=added, title=_most_common(t.album for t in tracks) or "")
+                 added=added, title=title or "")
 
 
 def albums_from(tracks: list[Track], added: Mapping[Path | str, float] | None = None,

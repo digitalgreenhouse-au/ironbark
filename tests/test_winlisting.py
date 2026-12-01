@@ -191,8 +191,31 @@ def test_an_unsigned_end_of_listing_is_taken_as_the_end(monkeypatch):
 
         return winlisting._collect("Y:\\MUSIC", found, next_one, lambda: last_error)
 
-    assert [e.name for e in listing(18)] == ["b.flac", "c.flac"]
-    assert [e.name for e in listing(0x80090006)] == ["b.flac", "c.flac"]
+    entries, whole = listing(18)
+    assert [e.name for e in entries] == ["b.flac", "c.flac"] and whole
+    entries, whole = listing(0x80090006)
+    assert [e.name for e in entries] == ["b.flac", "c.flac"] and not whole   # (the end — or cut short there)
     monkeypatch.setattr(winlisting, "_error", lambda code, folder: OSError(code, "failed"))
     with pytest.raises(OSError):
         listing(59)
+
+
+def test_a_listing_cut_short_by_a_bad_signature_is_not_taken_as_whole(monkeypatch):
+    """A bad signature may end a listing (an unsigned last reply) or cut it short partway: the next way
+    is asked too, and the longest listing wins — never a short one taken as whole, which would have the
+    rest of the folder's albums marked gone from the Library."""
+    names = [f"Album {i}" for i in range(10)]
+    folder = r"Y:\MUSIC"
+    answers = {(1, 2): (names[:3], False),    # large batches: refused after the first batch (unsigned)
+               (1, 0): (names, True)}         # the other way: every name, ended as it should
+
+    def find(folder, level, flags):
+        found, whole = answers[(level, flags)]
+        return [winlisting.Entry(folder, name, None) for name in found], whole
+
+    monkeypatch.setattr(winlisting, "_find", find)
+    assert len(winlisting.list_basic(folder)) == 10
+    answers[(1, 2)], answers[(1, 0)] = (names, False), (names[:1], False)   # the NAS whose last reply is unsigned
+    assert len(winlisting.list_basic(folder)) == 10
+    answers[(1, 0)] = (names[:1], True)
+    assert len(winlisting.list_basic(folder)) == 10   # (a whole listing shorter than another isn't believed)
