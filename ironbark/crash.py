@@ -16,6 +16,13 @@ an entry written after the last one — an error, or the dump of a crash — mea
 unexpectedly (`closed_unexpectedly`). The window then says so once in its status line, with a link
 to Save diagnostics… (`take_unexpected_exit`). A log from before clean exits were noted says nothing:
 it starts noting them (TRACKING) and only what comes after counts.
+
+Handled Windows exceptions: on Windows, Python's faulthandler writes "Windows fatal exception: …" for
+every error-type exception raised in the process, even one that Windows or a library catches a moment
+later and carries on from (it can't tell them apart at the time). A run that then closed normally
+survived every one of them, so at the next start each such run's entries are folded into one plain line
+(`tidy_handled`): crash.log keeps real crashes and errors, not pages of thread lists from runs that were
+fine.
 """
 
 from __future__ import annotations
@@ -96,6 +103,58 @@ def take_unexpected_exit() -> bool:
     global _unexpected
     found, _unexpected = _unexpected, False
     return found
+
+
+# faulthandler's entry for an exception on Windows, and the thread lists it writes after it.
+_WINDOWS_EXCEPTION = re.compile(r"Windows fatal exception: (.+?)\s*$")
+_THREAD_LIST = re.compile(r"^(\s*$|  |(Current thread|Thread) 0x[0-9a-fA-F]+ |Stack \(most recent call first\):)")
+
+
+def handled_line(kinds: dict[str, int]) -> str:
+    """The one line that stands for a run's handled Windows exceptions (`tidy_handled`)."""
+    total = sum(kinds.values())
+    listed = ", ".join(f"{kind} ×{n}" for kind, n in kinds.items())
+    return (f"(Windows reported {total} exception{'' if total == 1 else 's'} here that "
+            f"{'was' if total == 1 else 'were'} handled — {APP_NAME} carried on and closed normally: {listed}. "
+            "The thread lists written with them are left out.)")
+
+
+def tidy_handled(text: str) -> str:
+    """crash.log's text with each run that closed normally keeping one line for the Windows exceptions
+    faulthandler noted while it ran (see the module notes), in place of their entries and thread lists.
+    A run that didn't close normally, and anything after a run's clean exit, is left exactly as it was:
+    there a Windows exception may be the crash itself. Other entries (errors) stay. Running it again
+    changes nothing."""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if _STARTED.match(line.strip())] + [len(lines)]
+    out = lines[:starts[0]]
+    for start, end in zip(starts, starts[1:]):
+        run = lines[start:end]
+        clean = next((i for i, line in enumerate(run) if _CLEAN.match(line.strip())), None)
+        if clean is None:
+            out += run
+            continue
+        kept, kinds, summary_at = [], {}, None
+        i = 0
+        while i < clean:
+            found = _WINDOWS_EXCEPTION.match(run[i])
+            if found is None:
+                kept.append(run[i])
+                i += 1
+                continue
+            if summary_at is None:
+                summary_at = len(kept)
+            kinds[found.group(1)] = kinds.get(found.group(1), 0) + 1
+            i += 1
+            while i < clean and _THREAD_LIST.match(run[i]):
+                inner = _WINDOWS_EXCEPTION.search(run[i])   # (one noted while the last was being written)
+                if inner is not None:
+                    kinds[inner.group(1)] = kinds.get(inner.group(1), 0) + 1
+                i += 1
+        if summary_at is not None:
+            kept.insert(summary_at, handled_line(kinds) + "\n")
+        out += kept + run[clean:]
+    return "".join(out)
 
 
 @dataclass(frozen=True)
